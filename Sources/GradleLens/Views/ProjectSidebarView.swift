@@ -106,10 +106,10 @@ private struct CacheSummaryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let overview, overview.exists {
-                LabeledContent("Entries", value: overview.entryCount.formatted())
-                LabeledContent("Size", value: ByteFormat.display(overview.totalBytes))
+                CacheMetric(label: "Entries", value: overview.entryCount.formatted())
+                CacheMetric(label: "Size", value: ByteFormat.display(overview.totalBytes))
                 if let newest = overview.newestEntry {
-                    LabeledContent("Updated", value: newest.formatted(date: .abbreviated, time: .shortened))
+                    CacheMetric(label: "Updated", value: newest.formatted(date: .abbreviated, time: .shortened))
                 }
             } else {
                 Text("No cache at ~/.gradle/caches/build-cache-1")
@@ -118,5 +118,22 @@ private struct CacheSummaryRow: View {
             }
         }
         .font(.caption)
+    }
+}
+
+private struct CacheMetric: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(label)
+                .foregroundStyle(.secondary)
+                .layoutPriority(1)
+            Spacer(minLength: 8)
+            Text(value)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
     }
 }

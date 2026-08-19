@@ -21,17 +21,23 @@ struct ContentView: View {
                     .navigationSplitViewColumnWidth(min: 280, ideal: 340, max: 460)
             }
         } detail: {
-            if viewModel.showingTrends {
-                TrendView(viewModel: viewModel)
-            } else if viewModel.comparison != nil {
-                BuildCompareView(viewModel: viewModel)
-            } else {
-                BuildDetailView(viewModel: viewModel)
+            Group {
+                if viewModel.showingTrends {
+                    TrendView(viewModel: viewModel)
+                } else if viewModel.comparison != nil {
+                    BuildCompareView(viewModel: viewModel)
+                } else {
+                    BuildDetailView(viewModel: viewModel)
+                }
             }
-        }
-        .inspector(isPresented: $viewModel.inspectorVisible) {
-            ProjectInspectorView(viewModel: viewModel)
-                .inspectorColumnWidth(min: 240, ideal: 280, max: 380)
+            // macOS 26: an .inspector on the NavigationSplitView root nests a split
+            // that breaks the sidebar's leading safe-area constraint and clips the
+            // first column. Scoped to the detail content it still presents as a
+            // trailing window column without the conflict.
+            .inspector(isPresented: $viewModel.inspectorVisible) {
+                ProjectInspectorView(viewModel: viewModel)
+                    .inspectorColumnWidth(min: 240, ideal: 280, max: 380)
+            }
         }
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
