@@ -22,6 +22,7 @@ public struct TaskDelta: Sendable, Hashable, Identifiable {
     public let candidateDuration: TimeInterval?
     public let baselineResult: TaskResult?
     public let candidateResult: TaskResult?
+    public var reasons: [String] = []
 
     public init(
         path: String,
@@ -43,7 +44,7 @@ public struct TaskDelta: Sendable, Hashable, Identifiable {
     }
 
     public var cacheFlipped: Bool {
-        guard let baselineResult, let candidateResult else { return false }
+        guard let baselineResult, let candidateResult, baselineResult != .unknown, candidateResult != .unknown else { return false }
         let cacheLike: Set<TaskResult> = [.fromCache, .upToDate]
         return cacheLike.contains(baselineResult) != cacheLike.contains(candidateResult)
             || (baselineResult == .fromCache) != (candidateResult == .fromCache)
@@ -53,6 +54,10 @@ public struct TaskDelta: Sendable, Hashable, Identifiable {
 public struct BuildComparison: Sendable, Hashable {
     public let baseline: BuildRecord
     public let candidate: BuildRecord
+    public var hasTaskEvidence = false
+    public var canCompareDuration: Bool {
+        baseline.eligible && candidate.eligible && baseline.differences(from: candidate).isEmpty
+    }
     public let durationDelta: TimeInterval
     public let phaseDeltas: [PhaseDelta]
     public let sharedTaskDeltas: [TaskDelta]
@@ -87,21 +92,28 @@ public struct BuildComparator: Sendable {
     public func compare(baseline: BuildDetail, candidate: BuildDetail) -> BuildComparison {
         let baseReport = baseline.report
         let candReport = candidate.report
-        let baseTasks = Dictionary(uniqueKeysWithValues: (baseReport?.tasks ?? []).map { ($0.path, $0) })
-        let candTasks = Dictionary(uniqueKeysWithValues: (candReport?.tasks ?? []).map { ($0.path, $0) })
+        let left = baseReport?.tasks ?? []
+        let right = candReport?.tasks ?? []
+        let valid = !left.isEmpty && !right.isEmpty
+            && !baseline.record.context.partial && !candidate.record.context.partial
+            && Set(left.map(\.path)).count == left.count && Set(right.map(\.path)).count == right.count
+        let baseTasks = Dictionary(uniqueKeysWithValues: (valid ? left : []).map { ($0.path, $0) })
+        let candTasks = Dictionary(uniqueKeysWithValues: (valid ? right : []).map { ($0.path, $0) })
         let baseKeys = Set(baseTasks.keys)
         let candKeys = Set(candTasks.keys)
 
         let shared = baseKeys.intersection(candKeys).map { path -> TaskDelta in
             let left = baseTasks[path]!
             let right = candTasks[path]!
-            return TaskDelta(
+            var delta = TaskDelta(
                 path: path,
                 baselineDuration: left.duration,
                 candidateDuration: right.duration,
                 baselineResult: left.result,
                 candidateResult: right.result
             )
+            delta.reasons = right.reasons
+            return delta
         }
         .sorted { abs($0.durationDelta ?? 0) > abs($1.durationDelta ?? 0) }
 
@@ -113,14 +125,15 @@ public struct BuildComparator: Sendable {
 
         let phases: [PhaseDelta]
         if let left = baseReport?.summary, let right = candReport?.summary {
-            phases = zip(left.phases, right.phases).map { lhs, rhs in
-                PhaseDelta(name: lhs.name, baseline: lhs.duration, candidate: rhs.duration)
+            phases = left.phases.compactMap { lhs in
+                guard let rhs = right.phases.first(where: { $0.name == lhs.name }) else { return nil }
+                return PhaseDelta(name: lhs.name, baseline: lhs.duration, candidate: rhs.duration)
             }
         } else {
             phases = []
         }
 
-        return BuildComparison(
+        var result = BuildComparison(
             baseline: baseline.record,
             candidate: candidate.record,
             durationDelta: candidate.record.duration - baseline.record.duration,
@@ -130,5 +143,7 @@ public struct BuildComparator: Sendable {
             disappeared: disappeared,
             cacheFlips: flips
         )
+        result.hasTaskEvidence = valid
+        return result
     }
 }

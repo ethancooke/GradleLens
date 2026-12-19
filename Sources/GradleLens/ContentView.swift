@@ -3,6 +3,9 @@ import SwiftUI
 
 struct ContentView: View {
     @State private var viewModel: AppViewModel
+    @Environment(\.scenePhase) private var phase
+    @State private var started = false
+    @State private var issuesVisible = false
 
     init(viewModel: AppViewModel = AppViewModel()) {
         _viewModel = State(initialValue: viewModel)
@@ -10,121 +13,153 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView {
-            ProjectSidebarView(viewModel: viewModel)
-                .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 340)
-        } content: {
-            if viewModel.showingTrends {
-                CommandSeriesList(viewModel: viewModel)
-                    .navigationSplitViewColumnWidth(min: 280, ideal: 340, max: 460)
-            } else {
-                BuildListView(viewModel: viewModel)
-                    .navigationSplitViewColumnWidth(min: 280, ideal: 340, max: 460)
+            VStack(spacing: 0) {
+                ProjectSidebarView(viewModel: viewModel)
+                Divider()
+                if viewModel.showingTrends {
+                    CommandSeriesList(viewModel: viewModel)
+                } else {
+                    BuildListView(viewModel: viewModel)
+                }
             }
+            .navigationSplitViewColumnWidth(min: 270, ideal: 315, max: 420)
         } detail: {
-            Group {
+            VStack(spacing: 0) {
+                if let error = viewModel.scopeError {
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).padding(8)
+                }
+                if !viewModel.importIssues.isEmpty {
+                    Button {
+                        issuesVisible = true
+                    } label: {
+                        Label("\(viewModel.importIssues.count) import issues · Review details", systemImage: "exclamationmark.triangle")
+                    }
+                    .buttonStyle(.link).padding(8)
+                    .popover(isPresented: $issuesVisible) {
+                        ScrollView {
+                            Text(viewModel.importIssues.joined(separator: "\n\n")).textSelection(.enabled).padding()
+                        }.frame(width: 400, height: 220)
+                    }
+                }
                 if viewModel.showingTrends {
                     TrendView(viewModel: viewModel)
                 } else if viewModel.comparison != nil {
                     BuildCompareView(viewModel: viewModel)
                 } else {
                     BuildDetailView(viewModel: viewModel)
+                        .id(viewModel.selectedBuildID)
                 }
             }
-            // macOS 26: an .inspector on the NavigationSplitView root nests a split
-            // that breaks the sidebar's leading safe-area constraint and clips the
-            // first column. Scoped to the detail content it still presents as a
-            // trailing window column without the conflict.
             .inspector(isPresented: $viewModel.inspectorVisible) {
                 ProjectInspectorView(viewModel: viewModel)
-                    .inspectorColumnWidth(min: 240, ideal: 280, max: 380)
+                    .inspectorColumnWidth(min: 230, ideal: 260, max: 340)
+                    .task { await viewModel.refreshWorkspace() }
             }
         }
         .toolbar {
-            ToolbarItemGroup(placement: .automatic) {
-                Button {
-                    Task { await viewModel.refresh() }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                .help("Reload projects, profile reports, git status, and the local cache")
-                .disabled(viewModel.isLoading)
-
-                Button {
-                    viewModel.inspectorVisible.toggle()
-                } label: {
-                    Label("Inspector", systemImage: "sidebar.trailing")
-                }
-                .help("Toggle git, structure, and cache inspector")
-            }
+            Button {
+                viewModel.showTrendSample = true
+            } label: { Label("Sample trends", systemImage: "chart.xyaxis.line") }
+            .help("Explore sample trends with simulated Gradle runs")
+            Button {
+                viewModel.showCaptureOnboarding = true
+            } label: { Label("Capture", systemImage: "terminal") }
+            .help("Capture a Gradle run")
+            Button {
+                Task { await viewModel.refresh() }
+            } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+            .disabled(viewModel.isIndexing)
+            .help("Check for new runs")
+            Button {
+                viewModel.inspectorVisible.toggle()
+            } label: { Label("Workspace now", systemImage: "sidebar.trailing") }
+            .help("Current Git, project structure and machine cache")
         }
+        .sheet(isPresented: $viewModel.showProjectManager, onDismiss: {
+            viewModel.folderForDiscovery = nil
+            viewModel.dismissCaptureOnboarding()
+            Task { await viewModel.checkForUpdates(force: true) }
+        }) {
+            ProjectManagerView(viewModel: viewModel)
+        }
+        .sheet(isPresented: $viewModel.showTrendSample) { TrendSampleView() }
         .sheet(isPresented: $viewModel.showCaptureOnboarding) {
             CaptureOnboardingView(viewModel: viewModel)
         }
-        .confirmationDialog(
-            "Turn on richer capture?",
-            isPresented: $viewModel.confirmInstallCapture,
-            titleVisibility: .visible
-        ) {
-            Button("Turn on") {
-                viewModel.setRicherCaptureEnabled(true)
-            }
-            Button("Cancel", role: .cancel) {
-                viewModel.confirmInstallCapture = false
-            }
-        } message: {
-            Text("Optional. Places a small helper in ~/.gradle/init.d so future Gradle builds on this Mac record extra pass/fail and timing on disk. Nothing is uploaded. You can turn this off in Settings.")
-        }
-        .alert(
-            "Something went wrong",
-            isPresented: Binding(
-                get: { viewModel.errorMessage != nil },
-                set: { if !$0 { viewModel.dismissError() } }
-            )
-        ) {
-            Button("OK", role: .cancel) { viewModel.dismissError() }
-        } message: {
-            Text(viewModel.errorMessage ?? "")
+        .alert("GradleLens", isPresented: Binding(
+            get: { viewModel.errorMessage != nil },
+            set: { if !$0 { viewModel.dismissError() } }
+        )) { Button("OK") { viewModel.dismissError() } }
+        message: { Text(viewModel.errorMessage ?? "") }
+        .confirmationDialog("Forget project and its indexed history?", isPresented: Binding(
+            get: { viewModel.pendingRemoval != nil }, set: { if !$0 { viewModel.pendingRemoval = nil } }
+        ), titleVisibility: .visible, presenting: viewModel.pendingRemoval) { id in
+            Button("Forget project", role: .destructive) { Task { await viewModel.removeProject(id) } }
+        } message: { id in
+            Text("\(id)\nThis deletes the local index for this project. Project files and reports remain. History with missing sources cannot be recovered.")
         }
         .overlay(alignment: .bottom) {
-            if let status = viewModel.statusMessage {
-                Text(status)
-                    .font(.caption)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .padding(.bottom, 10)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .task(id: status) {
-                        try? await Task.sleep(for: .seconds(3.5))
-                        if viewModel.statusMessage == status {
-                            viewModel.statusMessage = nil
-                        }
+            if let message = viewModel.statusMessage {
+                Text(message).font(.callout).padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.regularMaterial, in: Capsule()).padding()
+                    .task(id: message) {
+                        try? await Task.sleep(for: .seconds(3))
+                        if !Task.isCancelled && viewModel.statusMessage == message { viewModel.statusMessage = nil }
                     }
             }
         }
-        .frame(minWidth: 1060, minHeight: 640)
+        .frame(minWidth: 980, minHeight: 640)
         .onReceive(NotificationCenter.default.publisher(for: .gradleLensOpenProject)) { _ in
-            Task {
-                if let url = await FolderPicker.pickFolder(message: "Choose a Gradle project root") {
-                    await viewModel.openProject(at: url)
-                }
-            }
+            Task { await viewModel.chooseProject() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .gradleLensScanFolder)) { _ in
-            Task {
-                if let url = await FolderPicker.pickFolder(message: "Scan this folder for Gradle projects", prompt: "Scan") {
-                    await viewModel.scanFolder(at: url)
-                }
-            }
+            Task { await viewModel.chooseFolder() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .gradleLensRefresh)) { _ in
             Task { await viewModel.refresh() }
         }
+        .onChange(of: phase) { _, value in
+            if started && value == .active && !viewModel.isIndexing {
+                Task { await viewModel.refresh() }
+            }
+        }
         .task {
-            await viewModel.bootstrap()
-            if let url = LaunchArguments.openFolder() {
+            guard !started else { return }
+            let requested = LaunchArguments.openFolder()
+            await viewModel.bootstrap(openingProject: requested != nil)
+            if let url = requested {
+                viewModel.showProjectManager = false
+                viewModel.dismissCaptureOnboarding()
                 await viewModel.openProject(at: url)
             }
+            if CommandLine.arguments.contains("--manage-projects") {
+                viewModel.showCaptureOnboarding = false
+                viewModel.showProjectManager = true
+            }
+            if CommandLine.arguments.contains("--sample-trends") {
+                viewModel.showProjectManager = false
+                viewModel.showCaptureOnboarding = false
+                viewModel.showTrendSample = true
+            }
+            started = true
+        }
+        .task(id: started) {
+            if started { await viewModel.monitorProjects() }
+        }
+    }
+}
+
+extension AppViewModel {
+    func chooseProject() async {
+        if let url = await FolderPicker.pickFolder(message: "Open a Gradle root and index its local reports") {
+            await openProject(at: url)
+        }
+    }
+
+    func chooseFolder() async {
+        if let url = await FolderPicker.pickFolder(message: "Find Gradle roots up to four levels deep. Review projects before watching.", prompt: "Scan") {
+            folderForDiscovery = url
+            showProjectManager = true
         }
     }
 }

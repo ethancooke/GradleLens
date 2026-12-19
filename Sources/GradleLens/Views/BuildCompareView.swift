@@ -3,219 +3,137 @@ import SwiftUI
 
 struct BuildCompareView: View {
     @Bindable var viewModel: AppViewModel
+    @State private var query = ""
+    @State private var includeUnchanged = false
 
     var body: some View {
-        if let comparison = viewModel.comparison {
+        if let diff = viewModel.comparison {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    header(comparison)
-                    phaseSection(comparison)
-                    slowerSection(comparison)
-                    cacheSection(comparison)
-                    appearedSection(comparison)
-                }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .navigationTitle("Compare")
-        } else {
-            EmptyStateView(
-                systemImage: "arrow.left.arrow.right",
-                title: "Compare two builds",
-                message: "Select a build and choose Compare, or use the context menu to pick a baseline and a candidate."
-            )
-        }
-    }
-
-    private func header(_ comparison: BuildComparison) -> some View {
-        let delta = comparison.durationDelta
-        let slower = delta > 0.000_5
-        let faster = delta < -0.000_5
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(deltaLabel(delta))
-                    .font(.system(size: 34, weight: .semibold, design: .rounded))
-                    .foregroundStyle(slower ? Color.red : faster ? Color.green : Color.secondary)
-                Text(slower ? "slower" : faster ? "faster" : "unchanged")
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("Swap A/B") {
-                    Task { await viewModel.swapComparison() }
-                }
-                Button("Done") {
-                    viewModel.clearComparison()
-                }
-            }
-            HStack(alignment: .top, spacing: 24) {
-                compareSide(letter: "A", record: comparison.baseline)
-                compareSide(letter: "B", record: comparison.candidate)
-            }
-        }
-    }
-
-    private func compareSide(letter: String, record: BuildRecord) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(letter)
-                    .font(.caption.weight(.bold))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.accentColor.opacity(0.18), in: Capsule())
-                StatusBadge(outcome: record.outcome)
-            }
-            Text(record.requestedTasksLabel)
-                .font(.headline)
-            Text(DurationFormat.display(record.duration))
-                .font(.title3.monospacedDigit())
-            Text(record.startedAt.formatted(date: .abbreviated, time: .shortened))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if record.hasLocalScan {
-                Text("Local scan")
-                    .font(.caption)
-                    .foregroundStyle(.teal)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func phaseSection(_ comparison: BuildComparison) -> some View {
-        GroupBox("Phases") {
-            if comparison.phaseDeltas.isEmpty {
-                Text("Phase data is only available when a --profile report is attached.")
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 6)
-            } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(comparison.phaseDeltas) { phase in
-                        HStack {
-                            Text(phase.name)
-                                .frame(width: 170, alignment: .leading)
-                            Text(DurationFormat.display(phase.baseline))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .frame(width: 64, alignment: .trailing)
-                            Text(DurationFormat.display(phase.candidate))
-                                .font(.caption.monospacedDigit())
-                                .frame(width: 64, alignment: .trailing)
-                            Text(signedDuration(phase.delta))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(deltaColor(phase.delta))
-                                .frame(width: 72, alignment: .trailing)
-                        }
-                    }
-                }
-                .padding(.vertical, 4)
-            }
-        }
-    }
-
-    private func slowerSection(_ comparison: BuildComparison) -> some View {
-        let rows = comparison.sharedTaskDeltas.filter { ($0.durationDelta ?? 0) != 0 }.prefix(12)
-        return GroupBox("Task duration changes") {
-            if rows.isEmpty {
-                Text("No shared tasks changed duration.")
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 6)
-            } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(rows)) { task in
-                        HStack {
-                            Text(task.path)
-                                .font(.system(.caption, design: .monospaced))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer()
-                            Text(signedDuration(task.durationDelta ?? 0))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(deltaColor(task.durationDelta ?? 0))
-                        }
-                    }
-                }
-                .padding(.vertical, 4)
-            }
-        }
-    }
-
-    private func cacheSection(_ comparison: BuildComparison) -> some View {
-        GroupBox("Cache / up-to-date flips") {
-            if comparison.cacheFlips.isEmpty {
-                Text("No shared task changed cache or UP-TO-DATE state.")
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 6)
-            } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(comparison.cacheFlips) { task in
-                        HStack {
-                            Text(task.path)
-                                .font(.system(.caption, design: .monospaced))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer()
-                            Text(task.baselineResult?.displayName ?? "—")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            Image(systemName: "arrow.right")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            Text(task.candidateResult?.displayName ?? "—")
-                                .font(.caption2)
-                        }
-                    }
-                }
-                .padding(.vertical, 4)
-            }
-        }
-    }
-
-    private func appearedSection(_ comparison: BuildComparison) -> some View {
-        GroupBox("Appeared / disappeared") {
-            VStack(alignment: .leading, spacing: 8) {
-                labeledList("Only in B", comparison.appeared)
-                labeledList("Only in A", comparison.disappeared)
-            }
-            .padding(.vertical, 4)
-        }
-    }
-
-    private func labeledList(_ title: String, _ tasks: [ProfileTask]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            if tasks.isEmpty {
-                Text("None")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(tasks.prefix(8)) { task in
+                LazyVStack(alignment: .leading, spacing: 16) {
                     HStack {
-                        Text(task.path)
-                            .font(.system(.caption, design: .monospaced))
-                            .lineLimit(1)
+                        Text("Compare runs").font(.title2.bold())
                         Spacer()
-                        Text(DurationFormat.display(task.duration))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                        Button("Swap A/B") { Task { await viewModel.swapComparison() } }
+                        Button("Done") { viewModel.clearComparison() }.keyboardShortcut(.cancelAction)
                     }
+                    verdict(diff)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: 14) {
+                            side("A", diff.baseline).frame(minWidth: 240)
+                            side("B", diff.candidate).frame(minWidth: 240)
+                        }
+                        VStack { side("A", diff.baseline); side("B", diff.candidate) }
+                    }
+                    if diff.hasTaskEvidence {
+                        taskChanges(diff)
+                        observed("Observed only in B", diff.appeared)
+                        observed("Observed only in A", diff.disappeared)
+                    } else {
+                        RunPanel {
+                            Label("Task comparison unavailable", systemImage: "info.circle").font(.headline)
+                            Text("One or both snapshots are missing, partial or ambiguous. No additions or removals can be inferred.")
+                        }
+                    }
+                    if !diff.phaseDeltas.isEmpty {
+                        RunPanel {
+                            Text("Profile measurements · B minus A").font(.headline)
+                            ForEach(diff.phaseDeltas) { phase in
+                                LabeledContent(phase.name, value: DurationFormat.signed(phase.delta))
+                            }
+                        }
+                    }
+                }.padding(24)
+            }.navigationTitle("Compare")
+        }
+    }
+
+    @ViewBuilder private func verdict(_ diff: BuildComparison) -> some View {
+        if diff.canCompareDuration {
+            let delta = diff.durationDelta
+            let percent = diff.baseline.duration > 0
+                ? " (\((abs(delta) / diff.baseline.duration).formatted(.percent.precision(.fractionLength(1)))))" : ""
+            Text(abs(delta) < 0.0005 ? "Unchanged" :
+                 "B took \(DurationFormat.display(delta)) \(delta > 0 ? "longer" : "less")\(percent)")
+                .font(.title.bold()).foregroundStyle(delta > 0.0005 ? Color.orange : .primary)
+            Text("The recorded settings match. Unrecorded inputs and defaults may differ. Timing uses \(diff.baseline.context.basis.rawValue.lowercased()).")
+                .foregroundStyle(.secondary)
+        } else {
+            let differences = diff.candidate.differences(from: diff.baseline)
+            RunPanel {
+                Label("Compare evidence only", systemImage: "exclamationmark.triangle").font(.headline)
+                if !differences.isEmpty { Text("Differences in \(differences.joined(separator: ", ")).") }
+                if diff.baseline.outcome == .failed || diff.candidate.outcome == .failed {
+                    Text("A failed run may stop early. Missing tasks may never have started.")
+                } else if !diff.baseline.eligible || !diff.candidate.eligible {
+                    Text("A run lacks verified success, compatible timing or complete context.")
                 }
             }
         }
     }
 
-    private func deltaLabel(_ delta: TimeInterval) -> String {
-        signedDuration(delta)
+    private func side(_ role: String, _ row: BuildRecord) -> some View {
+        RunPanel {
+            HStack {
+                Text(role).bold()
+                StatusBadge(outcome: row.outcome)
+                Spacer()
+                Text(row.durationLabel).font(.title3.monospacedDigit())
+            }
+            Text(row.commandKey).font(.headline)
+            Text(row.startedAt.runTimestamp)
+            Text(row.context.basis.rawValue)
+            if !row.context.directory.isEmpty { Text("Directory · \(row.context.directory)") }
+            Text(["Gradle \(row.gradleVersion ?? "unknown")", row.context.jdk.map { "JDK \($0)" },
+                  row.context.workers.map { "\($0) workers" }, row.gitBranch, row.gitCommit.map { String($0.prefix(8)) }]
+                .compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary)
+            if !row.context.flags.isEmpty { Text(row.context.flags.joined(separator: " · ")).font(.caption) }
+            if let issue = row.context.failure { Text(issue).foregroundStyle(.red) }
+            Button("Inspect \(role)") {
+                viewModel.clearComparison()
+                Task { await viewModel.selectBuild(row.id) }
+            }.buttonStyle(.link)
+        }
     }
 
-    private func signedDuration(_ delta: TimeInterval) -> String {
-        let prefix = delta > 0 ? "+" : ""
-        return prefix + DurationFormat.display(delta)
+    private func taskChanges(_ diff: BuildComparison) -> some View {
+        let rows = diff.sharedTaskDeltas.filter {
+            (includeUnchanged || $0.baselineResult != $0.candidateResult || abs($0.durationDelta ?? 0) >= 0.0005)
+                && (query.isEmpty || $0.path.localizedCaseInsensitiveContains(query))
+        }
+        return RunPanel {
+            Text("Shared tasks · \(diff.sharedTaskDeltas.count)").font(.headline)
+            Text("\(diff.cacheFlips.count) changed reuse state. Task times may overlap and do not add up to elapsed time.")
+                .foregroundStyle(.secondary)
+            HStack {
+                TextField("Filter tasks", text: $query).textFieldStyle(.roundedBorder)
+                Toggle("Include unchanged", isOn: $includeUnchanged)
+            }
+            if rows.isEmpty { Text("No matching changes.").foregroundStyle(.secondary) }
+            LazyVStack(alignment: .leading, spacing: 12) {
+                ForEach(rows) { task in
+                    Divider()
+                    HStack {
+                        Text(task.path).font(.body.monospaced()).textSelection(.enabled)
+                        Spacer()
+                        Text(DurationFormat.signed(task.durationDelta ?? 0)).monospacedDigit().bold()
+                    }
+                    Text("A   \(task.baselineResult?.displayName ?? "—")  \(DurationFormat.display(task.baselineDuration ?? 0))    →    B   \(task.candidateResult?.displayName ?? "—")  \(DurationFormat.display(task.candidateDuration ?? 0))")
+                        .font(.callout.monospacedDigit())
+                    if !task.reasons.isEmpty { Text("B · \(task.reasons.joined(separator: ", "))").foregroundStyle(.secondary) }
+                }
+            }
+        }
     }
 
-    private func deltaColor(_ delta: TimeInterval) -> Color {
-        if delta > 0.000_5 { return .red }
-        if delta < -0.000_5 { return .green }
-        return .secondary
+    @ViewBuilder private func observed(_ title: String, _ tasks: [ProfileTask]) -> some View {
+        if !tasks.isEmpty {
+            RunPanel {
+                DisclosureGroup("\(title) · \(tasks.count)") {
+                    ForEach(tasks) { task in
+                        LabeledContent(task.path, value: DurationFormat.display(task.duration))
+                    }
+                }
+            }
+        }
     }
 }

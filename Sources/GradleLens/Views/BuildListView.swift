@@ -5,164 +5,107 @@ struct BuildListView: View {
     @Bindable var viewModel: AppViewModel
 
     var body: some View {
-        Group {
-            if viewModel.selectedProject == nil {
-                EmptyStateView(
-                    systemImage: "hammer",
-                    title: "Select a project",
-                    message: "Open a Gradle project or import one from your local IDE recents."
-                )
-            } else if viewModel.projectMissingFromDisk {
-                EmptyStateView(
-                    systemImage: "internaldrive",
-                    title: "Project is missing",
-                    message: "This path is no longer on disk. Remove it from the list or open the project again.",
-                    actionTitle: "Remove from List"
-                ) {
-                    if let id = viewModel.selectedProjectID {
-                        Task { await viewModel.removeProject(id) }
-                    }
-                }
-            } else if viewModel.filteredBuilds.isEmpty {
-                EmptyStateView(
-                    systemImage: "chart.bar.doc.horizontal",
-                    title: "No local builds yet",
-                    message: """
-                    Run a Gradle build with --profile, then Refresh.
-
-                    ./gradlew --profile <tasks>
-                    """
-                )
-            } else {
-                List(selection: buildSelection) {
-                    ForEach(viewModel.filteredBuilds) { build in
-                        BuildRow(
-                            build: build,
-                            role: compareRole(for: build.id)
-                        )
-                        .tag(build.id)
-                        .contextMenu {
-                            Button("Compare with another build") {
-                                Task { await viewModel.markForCompare(build.id) }
-                            }
-                            if viewModel.selectedBuildID == build.id {
-                                Button("Compare with previous") {
-                                    Task { await viewModel.compareWithPrevious() }
-                                }
-                            }
-                            Button("Trends for this command") {
-                                viewModel.showTrends(for: build.commandKey)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .navigationTitle(viewModel.selectedProject?.name ?? "Builds")
-        .navigationSubtitle(subtitle)
-        .searchable(text: $viewModel.searchText, prompt: "Filter builds")
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
-                Button("Trends") {
-                    viewModel.showTrends()
-                }
-                .help("Chart this command over a date range")
-                .disabled(viewModel.builds.isEmpty)
-            }
-            ToolbarItem(placement: .automatic) {
-                if viewModel.comparison != nil {
-                    Button("Clear compare") {
-                        viewModel.clearComparison()
-                    }
-                } else if viewModel.selectedBuildID != nil {
-                    Button("Compare") {
-                        Task { await viewModel.compareWithPrevious() }
-                    }
-                    .help("Compare the selected build with the next older one")
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
+        let rows = viewModel.filteredBuilds
+        VStack(spacing: 0) {
+            HStack {
+                TextField("Command, branch, failed task", text: $viewModel.searchText)
+                    .textFieldStyle(.roundedBorder)
                 Picker("Outcome", selection: $viewModel.outcomeFilter) {
                     Text("All").tag(Optional<BuildOutcome>.none)
-                    ForEach(BuildOutcome.allCases) { outcome in
-                        Text(outcome.displayName).tag(Optional(outcome))
+                    ForEach(BuildOutcome.allCases) { item in
+                        Text(item.displayName).tag(Optional(item))
                     }
                 }
-                .pickerStyle(.menu)
-                .frame(minWidth: 110)
+                .labelsHidden().frame(width: 94)
+            }.padding(10)
+            if viewModel.compareBaselineID != nil && viewModel.comparison == nil {
+                HStack {
+                    Text("A pinned · choose B").font(.callout)
+                    Spacer()
+                    Button("Cancel") { viewModel.clearComparison() }
+                }.padding(10)
             }
+            if rows.isEmpty {
+                if !viewModel.builds.isEmpty {
+                    EmptyStateView(systemImage: "line.3.horizontal.decrease", title: "No matching runs",
+                                   message: "Try a different command or outcome.", actionTitle: "Clear filters") {
+                        viewModel.searchText = ""
+                        viewModel.outcomeFilter = nil
+                    }
+                } else {
+                    Spacer()
+                }
+            } else {
+                List(selection: Binding<UUID?>(
+                    get: { viewModel.selectedBuildID },
+                    set: { id in
+                        guard let id else { return }
+                        Task {
+                            if viewModel.comparison != nil { viewModel.clearComparison() }
+                            await viewModel.selectBuild(id)
+                            if viewModel.compareBaselineID != nil { await viewModel.markForCompare(id) }
+                        }
+                    }
+                )) {
+                    ForEach(rows) { build in
+                        BuildRow(build: build, role: viewModel.compareBaselineID == build.id ? "A" :
+                                    viewModel.compareCandidateID == build.id ? "B" : nil)
+                            .tag(build.id)
+                            .contextMenu {
+                                Button("Pin as baseline A") {
+                                    viewModel.clearComparison()
+                                    Task { await viewModel.markForCompare(build.id) }
+                                }
+                                if viewModel.compareBaselineID != nil && viewModel.compareBaselineID != build.id {
+                                    Button("Compare as B") { Task { await viewModel.markForCompare(build.id) } }
+                                }
+                                Button("Trends for this command") { viewModel.showTrends(for: build.commandKey) }
+                            }
+                    }
+                }
+                .listStyle(.sidebar)
+            }
+            HStack {
+                Text("\(rows.count) of \(viewModel.builds.count) runs")
+                Spacer()
+                if viewModel.isIndexing { ProgressView().controlSize(.small) }
+                Button("Capture a run") { viewModel.showCaptureOnboarding = true }
+                    .buttonStyle(.link)
+            }
+            .font(.callout).padding(12)
         }
-        .overlay(alignment: .bottom) {
-            if viewModel.isIndexing {
-                ProgressView("Indexing profile reports…")
-                    .padding(8)
-                    .background(.bar, in: Capsule())
-                    .padding()
-            }
-        }
-    }
-
-    private var subtitle: String {
-        guard viewModel.selectedProject != nil else { return "" }
-        let count = viewModel.filteredBuilds.count
-        return "\(count) local build\(count == 1 ? "" : "s")"
-    }
-
-    private func compareRole(for id: UUID) -> String? {
-        if viewModel.compareBaselineID == id { return "A" }
-        if viewModel.compareCandidateID == id { return "B" }
-        return nil
-    }
-
-    private var buildSelection: Binding<UUID?> {
-        Binding(
-            get: { viewModel.selectedBuildID },
-            set: { newValue in
-                Task { await viewModel.selectBuild(newValue) }
-            }
-        )
+        .navigationTitle("GradleLens")
     }
 }
 
 private struct BuildRow: View {
     let build: BuildRecord
-    var role: String?
+    let role: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                if let role {
-                    Text(role)
-                        .font(.caption.weight(.bold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.18), in: Capsule())
-                }
-                Text(build.requestedTasksLabel)
-                    .font(.body.weight(.medium))
-                    .lineLimit(1)
+                if let role { Text(role).bold().foregroundStyle(.tint) }
+                Text(build.commandKey).font(.headline).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Text(DurationFormat.display(build.duration))
-                    .font(.body.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                Text(build.durationLabel).monospacedDigit().fixedSize()
             }
-            HStack(spacing: 8) {
+            HStack {
                 StatusBadge(outcome: build.outcome)
-                if build.hasLocalScan {
-                    Text("Scan")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.teal)
-                }
-                Text(build.startedAt.formatted(date: .abbreviated, time: .shortened))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if let version = build.gradleVersion {
-                    Text("Gradle \(version)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Spacer()
+                Text(build.startedAt.runTimestamp)
+                    .lineLimit(1).minimumScaleFactor(0.8)
             }
-        }
-        .padding(.vertical, 4)
+            HStack {
+                Text(build.context.basis.rawValue)
+                if let branch = build.gitBranch { Text("· \(branch)").lineLimit(1) }
+                if build.context.partial { Text("Partial") }
+            }.foregroundStyle(.secondary)
+            if build.outcome == .failed {
+                Text(build.context.failedTasks.first ?? (build.context.scriptFailed == true
+                    ? "Build script failed" : build.context.failure ?? "No failing task recorded"))
+                    .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+            }
+        }.font(.caption).padding(.vertical, 6)
     }
 }

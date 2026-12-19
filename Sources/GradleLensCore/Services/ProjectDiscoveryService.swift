@@ -1,16 +1,19 @@
 import Foundation
 
 public struct FolderScanOptions: Sendable {
+    public var rootsOnly: Bool
     public var maxDepth: Int
     public var skipDirectoryNames: Set<String>
 
     public init(
         maxDepth: Int = 4,
+        rootsOnly: Bool = false,
         skipDirectoryNames: Set<String> = [
             ".git", ".gradle", "build", "node_modules", "DerivedData",
             ".build", ".swiftpm", "Pods", "Carthage", "vendor",
         ]
     ) {
+        self.rootsOnly = rootsOnly
         self.maxDepth = maxDepth
         self.skipDirectoryNames = skipDirectoryNames
     }
@@ -24,7 +27,7 @@ public actor ProjectDiscoveryService {
     }
 
     public func project(at url: URL, source: ProjectSource, openedAt: Date = .now) throws -> GradleProject {
-        let standardized = url.standardizedFileURL
+        let standardized = url.standardizedFileURL.resolvingSymlinksInPath()
         guard GradleProjectDetector.isGradleProject(at: standardized) else {
             throw GradleLensError.notAGradleProject(standardized.path)
         }
@@ -44,7 +47,8 @@ public actor ProjectDiscoveryService {
     ) -> [GradleProject] {
         ideReader.read(applicationSupport: applicationSupport, homeDirectory: homeDirectory)
             .compactMap { item in
-                let url = URL(fileURLWithPath: item.path, isDirectory: true)
+                guard item.path.hasPrefix("/") else { return nil }
+                let url = URL(fileURLWithPath: item.path, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath()
                 guard GradleProjectDetector.isGradleProject(at: url) else { return nil }
                 return GradleProject(
                     rootPath: url.standardizedFileURL.path,
@@ -58,7 +62,7 @@ public actor ProjectDiscoveryService {
 
     public func scan(folder url: URL, options: FolderScanOptions = FolderScanOptions(), now: Date = .now) -> [GradleProject] {
         var found: [GradleProject] = []
-        visit(url: url.standardizedFileURL, depth: 0, options: options, now: now, into: &found)
+        visit(url: url.standardizedFileURL.resolvingSymlinksInPath(), depth: 0, options: options, now: now, into: &found)
         return found.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
@@ -69,7 +73,7 @@ public actor ProjectDiscoveryService {
         now: Date,
         into found: inout [GradleProject]
     ) {
-        guard depth <= options.maxDepth else { return }
+        guard !Task.isCancelled, depth <= options.maxDepth else { return }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             return
@@ -78,25 +82,26 @@ public actor ProjectDiscoveryService {
         if GradleProjectDetector.isGradleProject(at: url) {
             found.append(
                 GradleProject(
-                    rootPath: url.path,
+                    rootPath: url.resolvingSymlinksInPath().path,
                     name: GradleProjectDetector.displayName(at: url),
                     lastOpenedAt: now,
                     lastIndexedAt: nil,
                     source: .folderScan
                 )
             )
+            if options.rootsOnly { return }
         }
 
         guard depth < options.maxDepth else { return }
         let children = (try? FileManager.default.contentsOfDirectory(
             at: url,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey],
             options: [.skipsHiddenFiles]
         )) ?? []
 
         for child in children {
-            let values = try? child.resourceValues(forKeys: [.isDirectoryKey])
-            guard values?.isDirectory == true else { continue }
+            let values = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey])
+            guard values?.isDirectory == true, values?.isSymbolicLink != true, values?.isPackage != true else { continue }
             if options.skipDirectoryNames.contains(child.lastPathComponent) { continue }
             visit(url: child, depth: depth + 1, options: options, now: now, into: &found)
         }

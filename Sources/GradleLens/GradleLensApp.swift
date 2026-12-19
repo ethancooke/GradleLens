@@ -3,7 +3,7 @@ import SwiftUI
 @main
 struct GradleLensApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var viewModel = AppViewModel()
+    @State private var viewModel = AppViewModel(reviewMode: CommandLine.arguments.contains("--review"))
 
     var body: some Scene {
         WindowGroup("GradleLens") {

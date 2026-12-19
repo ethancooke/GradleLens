@@ -1,96 +1,86 @@
-# GradleLens
+<h1 align="center">
+  <img src="Resources/AppIcon-source-1024.png" width="64" height="64" alt=""><br>
+  GradleLens
+</h1>
 
 <p align="center">
-  <img src="Resources/AppIcon-source-1024.png" width="128" height="128" alt="GradleLens">
+  <strong>Find failed tasks, compare Gradle builds and track slowdowns on your Mac.</strong><br>
+  Native macOS app. Local history. No account, server or telemetry.
 </p>
 
-A **local-only** native macOS app for inspecting Gradle builds on your machine: `--profile` timelines, task outcomes, the local build cache, project structure, and git context.
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#try-the-sample">Try the sample</a> ·
+  <a href="docs/GETTING_STARTED.md">Getting started</a> ·
+  <a href="PRIVACY.md">Privacy</a>
+</p>
 
-Nothing is uploaded. There is no server. GradleLens never runs `./gradlew`.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/trends-dark.png">
+  <img src="docs/images/trends-light.png" width="100%" alt="GradleLens showing 21 days of simulated assembleDebug builds. The median returns to about 18 seconds while daily P99 climbs above 50 seconds.">
+</picture>
 
-[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
-[![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black?logo=apple)](#install)
-[![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-arm64-orange?logo=apple)](#install)
-[![Swift 6](https://img.shields.io/badge/Swift-6-orange?logo=swift)](Package.swift)
-[![Build](https://github.com/ethancooke/GradleLens/actions/workflows/build.yml/badge.svg)](https://github.com/ethancooke/GradleLens/actions/workflows/build.yml)
-
----
+**The median recovered. Why are some builds still taking over 50 seconds?** Select a spike in **Trends** to see the runs behind it, then inspect the tasks that took the longest.
 
 ## Install
 
-Requires an **Apple Silicon** Mac running **macOS 14** or later.
+GradleLens runs on **Apple Silicon Macs with macOS 14 or later**. Download the disk image from [Releases](https://github.com/ethancooke/GradleLens/releases), open it and drag **GradleLens** into Applications.
 
-1. Download the latest notarized `.dmg` from [Releases](https://github.com/ethancooke/GradleLens/releases).
-2. Open it and drag **GradleLens** to Applications.
-3. Launch GradleLens. Gatekeeper should accept it (Developer ID + notarized).
+This README describes the current checkout. To try features that haven't reached a packaged release, [build from source](#build-from-source).
 
-## What it does
+## Try the sample
 
-GradleLens reads artifacts that are already on disk and indexes them in a local SQLite database.
+Open **Sample trends** in the toolbar to explore 4,032 simulated runs across 21 days. The sample runs in memory, keeps your project history separate and requires no Gradle installation.
 
-- **Project picker** — open a Gradle root, scan a folder, or import Android Studio / IntelliJ recent projects
-- **Local build history** — indexed from `build/reports/profile/profile-*.html` (`gradle --profile`)
-- **Build detail** — phase breakdown, slowest-task timeline, searchable task table
-- **Compare** — duration deltas, cache flips, tasks that appeared or disappeared
-- **Trends** — chart one Gradle command over 24 hours through all history, or a custom date range
-- **Local build cache** — size, entry count, newest/oldest, largest blobs in `~/.gradle/caches/build-cache-1`
-- **Project structure** — modules and included builds from `settings.gradle` / `settings.gradle.kts`
-- **Git context** — current branch, dirty status, recent commits (local `git` only; never fetch/push)
+1. Select `:app:assembleDebug` and group by **Day**. The blue P50 line shows the median. The orange P99 line shows how long it took 99% of matching builds to finish.
+2. Select the highest orange point near the end of the chart. Choose **Show runs**, then **Highest value**.
+3. Open a slow run and inspect `:core:compileKotlin`. Use **Back to Trends** to compare **Build time**, **Executed task time** and **Task reuse**.
 
-## What it is not
+The [Trends guide](docs/TRENDS.md) explains how GradleLens calculates P50, P90 and P99, matches successful builds and handles missing measurements.
 
-- Not Develocity, and not a Gradle Build Scan viewer
-- Not a CI visibility product
-- It does not run Gradle, invoke `./gradlew`, or download a distribution
-- It does not talk to a remote cache or the network
-- Intel Macs are not supported
+## Use your own projects
 
-## Use it
+Open **Manage projects** to find recent Android Studio or IntelliJ projects, watch a folder or add a project manually. Check the projects you want to follow and choose **Apply**. Uncheck a project to pause collection and keep its history.
 
-Generate a normal Gradle profile, then open the project:
+| What you want to see | How to collect it |
+| --- | --- |
+| End-to-end build time and final exit status | Choose **Capture a run** and run the copied command in Terminal from the project root. Repeat the same command to establish a baseline. |
+| Task timings and outcomes from everyday IDE and terminal builds | Enable automatic capture in **Manage projects** and install the optional helper. GradleLens imports new reports while the app is open. |
+| Phase timings from existing builds | Open a project with Gradle HTML reports from `./gradlew --profile build`. Profile timings appear separately in Trends. |
 
-```bash
-./gradlew --profile assemble
-```
+**The app never starts Gradle.** The optional helper loads in every build that uses the selected Gradle home, even when the app is closed. It writes automatic reports only for checked project roots. See [capture setup and compatibility](docs/GETTING_STARTED.md) and [what stays on disk](PRIVACY.md).
 
-In GradleLens, **Open** the project root (or **Scan** a parent folder) and select a build.
+### Investigate a run
 
-No extra Gradle plugin or init script is required. Reports land in `build/reports/profile/`.
+- **Runs** shows the failing task, recorded execution reasons and overlapping work. Inspect a console log or JUnit XML file in memory for more detail.
+- **Compare** shows changes since the previous matching success. Pin a baseline to compare two runs manually. GradleLens flags differences that make a timing comparison unreliable.
+- **Trends** charts build volume, outcomes and percentiles by command, branch and time interval. Select an individual task to follow it across builds.
+- **Workspace now** shows the current Git state, project structure and local build cache inventory.
 
-On first launch you can optionally turn on **richer capture** (also in Settings). That only writes extra local JSON when you run Gradle yourself. The app works the same without it.
+## Build from source
 
-## Building from source
+Use Xcode 26 or later with Swift 6.2 or newer.
 
-Apple Silicon, macOS 14+, Xcode 26+ (Swift 6.2 toolchain).
-
-```bash
+```sh
 git clone https://github.com/ethancooke/GradleLens.git
 cd GradleLens
-swift build            # debug
-swift test             # unit tests
-swift run GradleLens   # launch the GUI (not a .app bundle)
-xed .                  # open in Xcode
+swift run GradleLens --sample-trends
 ```
 
-To produce a signed, notarized `.app` / `.dmg`, see [`docs/RELEASING.md`](docs/RELEASING.md).
+Run `swift run GradleLens` for the normal app, `swift test` for the test suite or `xed .` to open the package in Xcode.
 
-Walkthrough: [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md). Feature recipes: [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+### Verify capture with real builds
 
-## How it stays local
+With JDK 21 and a compatible Gradle distribution on your path, run the two-module [BuildLab](Examples/BuildLab) fixture.
 
-- Reads project files, `--profile` HTML, `~/.gradle/caches/build-cache-1`, wrapper properties, and local git metadata
-- Stores history in `~/Library/Application Support/GradleLens/history.sqlite`
-- Adds no network entitlement and makes no `URLSession` calls
-- Links only Apple system frameworks and the system SQLite library
+```sh
+Scripts/test-capture.sh
+```
 
-See [`PRIVACY.md`](PRIVACY.md).
+The script uses an isolated Gradle home, exercises cache reuse and changed inputs, and triggers three intentional failures. It prints a command to open the results with an in-memory history. Follow the [review checklist](docs/REVIEW_CHECKLIST.md) to verify each scenario.
 
-## Releases
+[![Build](https://github.com/ethancooke/GradleLens/actions/workflows/build.yml/badge.svg)](https://github.com/ethancooke/GradleLens/actions/workflows/build.yml)
 
-Pushing a `v*` tag runs GitHub Actions: it builds, Developer ID-signs, notarizes, and opens a **draft** GitHub release. Publish the draft after you review it.
+[Architecture](docs/ARCHITECTURE.md) · [Development](docs/DEVELOPMENT.md) · [Signing and releases](docs/RELEASING.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-Maintainer setup: [`docs/RELEASING.md`](docs/RELEASING.md).
-
-## License
-
-[Apache License 2.0](LICENSE) — use, modify, and share freely, including in commercial products; include the license and NOTICE. Contributions are under the same terms ([`CONTRIBUTING.md`](CONTRIBUTING.md)). Security reports: [`SECURITY.md`](SECURITY.md).
+Licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE).

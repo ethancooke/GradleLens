@@ -7,11 +7,21 @@ final class AppViewModel {
     private static let lastProjectKey = "GradleLens.lastProjectPath"
     private static let capturePromptedKey = "GradleLens.capturePrompted"
 
+    private let monitor = ReportMonitor()
+    private var monitorBusy = false
+    private(set) var projectRules = ProjectRules()
+    private(set) var knownProjects: [GradleProject] = []
+    private(set) var suggestions = ProjectSuggestions()
+    private(set) var unreadProjects = Set<String>()
+    var showProjectManager = false
+    var folderForDiscovery: URL?
+    var scopeError: String?
     var projects: [GradleProject] = []
     var selectedProjectID: String?
     var builds: [BuildRecord] = []
     var selectedBuildID: UUID?
     var selectedDetail: BuildDetail?
+    var recentChange: BuildComparison?
     var cacheOverview: BuildCacheOverview?
     var gitContext: GitContext?
     var projectStructure: ProjectStructure?
@@ -22,29 +32,41 @@ final class AppViewModel {
     var isIndexing = false
     var statusMessage: String?
     var errorMessage: String?
-    var inspectorVisible = true
+    var inspectorVisible = false
+    var pendingRemoval: String?
+    var importIssues: [String] = []
+    var returningToTrend = false
+    private var selectionGeneration = UUID()
+    private var detailGeneration = UUID()
+    private var comparisonGeneration = UUID()
+    private var refreshGeneration = UUID()
     var projectMissingFromDisk = false
     var compareBaselineID: UUID?
     var compareCandidateID: UUID?
     var comparison: BuildComparison?
     var captureStatus: CaptureInstallStatus?
-    var confirmInstallCapture = false
     var showCaptureOnboarding = false
     var showingTrends = false
     var selectedCommandKey: String?
     var trendRange = TrendRange()
     var trendBranch: String?
+    var trendResolution: TrendResolution = .day
+    var trendMetric: TrendMetric = .elapsed
+    var trendTask: String?
+    var trendSource: TimingBasis?
+    var trendSelection: Date?
+    var showTrendSample = false
 
     private var store: BuildHistoryStore?
     private let discovery: ProjectDiscoveryService
     private let indexer: BuildIndexer
     private let cacheInspector: BuildCacheInspector
     private let git: GitService
-    private let structureReader: ProjectStructureReader
-    private let comparator: BuildComparator
     private let captureInstaller: CaptureScriptInstaller
+    private let syncsProjectList: Bool
     private let autoImportIDERecents: Bool
     private let promptsForCapture: Bool
+    let reviewMode: Bool
     private let defaults: UserDefaults
 
     init(
@@ -53,11 +75,10 @@ final class AppViewModel {
         indexer: BuildIndexer = BuildIndexer(),
         cacheInspector: BuildCacheInspector = BuildCacheInspector(),
         git: GitService = GitService(),
-        structureReader: ProjectStructureReader = ProjectStructureReader(),
-        comparator: BuildComparator = BuildComparator(),
-        captureInstaller: CaptureScriptInstaller = CaptureScriptInstaller(),
-        autoImportIDERecents: Bool = true,
+        captureInstaller: CaptureScriptInstaller? = nil,
+        autoImportIDERecents: Bool = false,
         promptsForCapture: Bool = true,
+        reviewMode: Bool = false,
         defaults: UserDefaults = .standard
     ) {
         self.store = store
@@ -65,11 +86,11 @@ final class AppViewModel {
         self.indexer = indexer
         self.cacheInspector = cacheInspector
         self.git = git
-        self.structureReader = structureReader
-        self.comparator = comparator
-        self.captureInstaller = captureInstaller
+        self.captureInstaller = captureInstaller ?? CaptureScriptInstaller()
+        self.syncsProjectList = !reviewMode && (store == nil || captureInstaller != nil)
         self.autoImportIDERecents = autoImportIDERecents
         self.promptsForCapture = promptsForCapture
+        self.reviewMode = reviewMode
         self.defaults = defaults
     }
 
@@ -89,18 +110,20 @@ final class AppViewModel {
             return record.requestedTasksLabel.localizedCaseInsensitiveContains(query)
                 || record.outcome.displayName.localizedCaseInsensitiveContains(query)
                 || (record.gradleVersion?.localizedCaseInsensitiveContains(query) ?? false)
-                || (record.profilePath?.localizedCaseInsensitiveContains(query) ?? false)
+                || (record.gitBranch?.localizedCaseInsensitiveContains(query) ?? false)
+                || record.context.failedTasks.contains { $0.localizedCaseInsensitiveContains(query) }
+                || record.context.basis.rawValue.localizedCaseInsensitiveContains(query)
         }
     }
 
-    func bootstrap() async {
+    func bootstrap(openingProject: Bool = false) async {
         isLoading = true
         defer { isLoading = false }
         do {
             if store == nil {
-                store = try BuildHistoryStore.applicationDefault()
+                store = try reviewMode ? BuildHistoryStore.inMemory() : BuildHistoryStore.applicationDefault()
             }
-            async let cache = cacheInspector.overview()
+            projectRules = try await requireStore().projectRules()
             var loaded = try await requireStore().allProjects()
             if loaded.isEmpty && autoImportIDERecents {
                 let recents = await discovery.importIDERecents()
@@ -112,11 +135,12 @@ final class AppViewModel {
                     statusMessage = "Imported \(recents.count) Gradle project\(recents.count == 1 ? "" : "s") from Android Studio / IntelliJ recents."
                 }
             }
-            projects = loaded
-            cacheOverview = await cache
+            knownProjects = loaded
+            projects = loaded.filter { !projectRules.excluded.contains($0.id) }
+            syncHelper()
             refreshCaptureStatus()
 
-            if let last = defaults.string(forKey: Self.lastProjectKey),
+            if !reviewMode, let last = defaults.string(forKey: Self.lastProjectKey),
                projects.contains(where: { $0.id == last })
             {
                 await selectProject(last)
@@ -126,13 +150,21 @@ final class AppViewModel {
         } catch {
             errorMessage = error.localizedDescription
         }
-        considerCaptureOnboarding()
+        guard !openingProject else { return }
+        if projects.isEmpty && !reviewMode && promptsForCapture && !defaults.bool(forKey: Self.capturePromptedKey) {
+            showProjectManager = true
+        } else {
+            considerCaptureOnboarding()
+        }
     }
 
     func openProject(at url: URL) async {
         do {
             let project = try await discovery.project(at: url, source: .manual)
-            try await requireStore().upsertProject(project)
+            var rules = projectRules
+            rules.excluded.remove(project.id)
+            try await requireStore().updateProjects([project], rules: rules)
+            projectRules = rules
             try await reloadProjects()
             await selectProject(project.id)
             statusMessage = "Opened \(project.name)"
@@ -162,7 +194,7 @@ final class AppViewModel {
                 }
             }
             try await reloadProjects()
-            if let first = found.first, selectedProjectID == nil {
+            if let first = projects.first, selectedProjectID == nil {
                 await selectProject(first.id)
             }
             statusMessage = found.isEmpty
@@ -174,70 +206,119 @@ final class AppViewModel {
     }
 
     func selectProject(_ id: String?) async {
+        if let id {
+            guard !projectRules.excluded.contains(id) else { return }
+            unreadProjects.remove(id)
+        }
+        let generation = UUID()
+        selectionGeneration = generation
+        detailGeneration = UUID()
         selectedProjectID = id
         selectedBuildID = nil
         selectedDetail = nil
+        recentChange = nil
         builds = []
         gitContext = nil
         projectStructure = nil
         projectMissingFromDisk = false
         taskSearch = ""
-        selectedCommandKey = nil
-        trendBranch = nil
+        searchText = ""
+        outcomeFilter = nil
+        importIssues = []
+        selectCommand(nil)
         showingTrends = false
+        returningToTrend = false
         clearComparison()
-
         guard let id else { return }
-        defaults.set(id, forKey: Self.lastProjectKey)
-
+        if !reviewMode { defaults.set(id, forKey: Self.lastProjectKey) }
         do {
-            guard var project = try await requireStore().project(id: id) else { return }
-            projectMissingFromDisk = !FileManager.default.fileExists(atPath: project.rootPath)
-            project = project.touchingOpened()
-            try await requireStore().upsertProject(project)
+            guard let project = try await requireStore().project(id: id), generation == selectionGeneration else { return }
+            try await requireStore().upsertProject(project.touchingOpened())
             try await reloadProjects()
-
-            if !projectMissingFromDisk {
-                projectStructure = try? structureReader.read(projectRoot: project.rootURL)
-                async let gitLoad = git.context(for: project.rootURL)
-                await indexSelectedProject()
-                gitContext = await gitLoad
-            }
-
-            builds = try await requireStore().builds(forProjectID: id)
-            if let first = filteredBuilds.first {
-                await selectBuild(first.id)
-            }
+            guard generation == selectionGeneration else { return }
+            await refresh()
         } catch {
-            errorMessage = error.localizedDescription
+            if generation == selectionGeneration { errorMessage = error.localizedDescription }
         }
     }
 
     func selectBuild(_ id: UUID?) async {
+        let token = UUID()
+        detailGeneration = token
         selectedBuildID = id
+        selectedDetail = nil
+        recentChange = nil
         taskSearch = ""
-        guard let id, let record = builds.first(where: { $0.id == id }) else {
-            selectedDetail = nil
-            return
-        }
-        selectedDetail = await indexer.loadDetail(for: record)
+        guard let id, let record = builds.first(where: { $0.id == id }) else { return }
+        if selectedCommandKey != record.commandKey { selectCommand(record.commandKey) }
         selectedCommandKey = record.commandKey
+        do {
+            let detail = try await requireStore().detail(for: record)
+            guard token == detailGeneration else { return }
+            selectedDetail = detail
+            if let previous = record.previous(in: builds) {
+                let baseline = try await requireStore().detail(for: previous)
+                let change = await indexer.compare(baseline, detail)
+                if token == detailGeneration { recentChange = change }
+            }
+        } catch {
+            if token == detailGeneration { errorMessage = error.localizedDescription }
+        }
     }
 
-    func refresh() async {
-        isLoading = true
-        defer { isLoading = false }
+    func refresh(automatic: Bool = false) async {
+        if !automatic { refreshCaptureStatus() }
+        guard let project = selectedProject else { return }
+        let token = UUID()
+        refreshGeneration = token
+        let selection = selectionGeneration
+        let compareToken = comparisonGeneration
+        isIndexing = true
+        defer { if token == refreshGeneration { isIndexing = false } }
         do {
-            cacheOverview = await cacheInspector.overview()
-            if let id = selectedProjectID {
-                await selectProject(id)
-            } else {
-                try await reloadProjects()
+            let store = try requireStore()
+            projectMissingFromDisk = !FileManager.default.fileExists(atPath: project.rootPath)
+            if !projectMissingFromDisk {
+                let (result, structure) = try await indexer.index(project: project, store: store)
+                guard selection == selectionGeneration, token == refreshGeneration else { return }
+                projectStructure = structure
+                importIssues = result.issues
+                if result.imported > 0 {
+                    statusMessage = "Imported \(result.imported) run\(result.imported == 1 ? "" : "s")"
+                }
             }
-            statusMessage = "Refreshed"
+            let rows = try await store.builds(forProjectID: project.id)
+            guard selection == selectionGeneration, token == refreshGeneration else { return }
+            let changed = rows != builds
+            if changed { builds = rows }
+            if let selectedBuild, selectedDetail?.record != selectedBuild || (changed && recentChange?.baseline.id != selectedBuild.previous(in: rows)?.id) {
+                await selectBuild(selectedBuild.id)
+            } else if selectedBuild == nil {
+                await selectBuild(filteredBuilds.first?.id)
+            }
+            if comparison != nil && comparisonGeneration == compareToken { await refreshComparison() }
+            if inspectorVisible { await refreshWorkspace() }
         } catch {
-            errorMessage = error.localizedDescription
+            if selection == selectionGeneration { errorMessage = error.localizedDescription }
         }
+    }
+
+    func refreshWorkspace() async {
+        guard let project = selectedProject else { return }
+        async let cache = cacheInspector.overview()
+        let context = await git.context(for: project.rootURL)
+        if selectedProjectID == project.id { gitContext = context }
+        cacheOverview = await cache
+    }
+
+    func openTrendRun(_ id: UUID) async {
+        showingTrends = false
+        returningToTrend = true
+        await selectBuild(id)
+    }
+
+    func taskHistory(_ path: String, run: BuildRecord) async throws -> [TaskSample] {
+        try await requireStore().taskHistory(path, run: run)
     }
 
     func refreshCache() async {
@@ -263,14 +344,13 @@ final class AppViewModel {
 
     func removeProject(_ id: String) async {
         do {
-            try await requireStore().removeProject(id: id)
+            var rules = projectRules
+            rules.excluded.insert(id)
+            try await requireStore().updateProjects([], rules: rules, forgetting: id)
+            projectRules = rules
+            unreadProjects.remove(id)
             if selectedProjectID == id {
-                selectedProjectID = nil
-                selectedBuildID = nil
-                selectedDetail = nil
-                builds = []
-                gitContext = nil
-                projectStructure = nil
+                await selectProject(nil)
             }
             try await reloadProjects()
             if selectedProjectID == nil, let first = projects.first {
@@ -299,7 +379,7 @@ final class AppViewModel {
     var trendSnapshot: TrendSnapshot? {
         guard let key = selectedCommandOrDefault else { return nil }
         return TrendAnalyzer().snapshot(
-            in: builds,
+            in: builds.filter { trendSource == nil || $0.context.basis == trendSource },
             commandKey: key,
             range: trendRange,
             branch: trendBranch
@@ -308,16 +388,36 @@ final class AppViewModel {
 
     func showTrends(for commandKey: String? = nil) {
         showingTrends = true
-        comparison = nil
+        returningToTrend = false
+        clearComparison()
         if let commandKey {
-            selectedCommandKey = commandKey
+            selectCommand(commandKey)
         } else if selectedCommandKey == nil {
             selectedCommandKey = selectedCommandOrDefault
         }
     }
 
     func selectCommand(_ key: String?) {
+        trendBranch = nil
+        trendSource = nil
+        trendMetric = .elapsed
+        trendTask = nil
+        trendSelection = nil
         selectedCommandKey = key
+    }
+
+    func dashboard(for runs: [BuildRecord], resolution: TrendResolution, task: String?, profiles: Bool) async throws -> TrendDashboard {
+        try await requireStore().trendDashboard(runs: runs, resolution: resolution, task: task, profiles: profiles)
+    }
+
+    func loadTrendSample() async throws {
+        let sample = try await TrendSample.makeHistory()
+        guard reviewMode else { return }
+        store = sample
+        projects = try await sample.allProjects()
+        selectedProjectID = TrendSample.projectID
+        builds = try await sample.builds(forProjectID: TrendSample.projectID)
+        showTrends(for: TrendSample.command)
     }
 
     var isComparing: Bool {
@@ -338,15 +438,12 @@ final class AppViewModel {
     }
 
     func compareWithPrevious() async {
-        guard let current = selectedBuildID,
-              let index = filteredBuilds.firstIndex(where: { $0.id == current }),
-              filteredBuilds.indices.contains(index + 1)
-        else {
-            statusMessage = "Need an older build in this list to compare."
+        guard let current = selectedBuild, let previous = current.previous(in: builds) else {
+            statusMessage = "No matching successful run. Choose a baseline from the run menu."
             return
         }
-        compareBaselineID = filteredBuilds[index + 1].id
-        compareCandidateID = current
+        compareBaselineID = previous.id
+        compareCandidateID = current.id
         await refreshComparison()
     }
 
@@ -356,44 +453,49 @@ final class AppViewModel {
     }
 
     func clearComparison() {
+        comparisonGeneration = UUID()
         compareBaselineID = nil
         compareCandidateID = nil
         comparison = nil
     }
 
-    var isRicherCaptureEnabled: Bool {
-        captureStatus?.installed == true
+    enum HelperAction: String {
+        case install = "Install helper"
+        case update = "Update helper"
+        case reinstall = "Reinstall helper"
+        case remove = "Move helper to Trash"
     }
 
-    func requestInstallCapture() {
-        confirmInstallCapture = true
-    }
-
-    func installCaptureScript() {
-        setRicherCaptureEnabled(true)
-    }
-
-    func setRicherCaptureEnabled(_ enabled: Bool) {
+    func manageHelper(_ action: HelperAction) {
+        guard syncsProjectList else { return }
+        defer { refreshCaptureStatus() }
         do {
-            if enabled {
-                try captureInstaller.install()
-            } else {
-                try captureInstaller.uninstall()
+            if action != .remove {
+                try captureInstaller.syncIncludedProjects(projects.map(\.id))
+                scopeError = nil
             }
-            refreshCaptureStatus()
+            switch action {
+            case .install:
+                try captureInstaller.install()
+            case .update, .reinstall:
+                try captureInstaller.reinstall()
+            case .remove:
+                try captureInstaller.uninstall()
+                scopeError = nil
+                try captureInstaller.syncIncludedProjects([])
+            }
             defaults.set(true, forKey: Self.capturePromptedKey)
             showCaptureOnboarding = false
-            confirmInstallCapture = false
-            statusMessage = enabled
-                ? "Richer capture is on. Future Gradle builds on this Mac will write extra local reports."
-                : "Richer capture is off. The helper was removed from ~/.gradle/init.d."
+            statusMessage = action == .remove
+                ? "Moved the capture helper to Trash."
+                : "Automatic task capture is up to date."
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
     func dismissCaptureOnboarding() {
-        defaults.set(true, forKey: Self.capturePromptedKey)
+        if !reviewMode { defaults.set(true, forKey: Self.capturePromptedKey) }
         showCaptureOnboarding = false
     }
 
@@ -402,7 +504,7 @@ final class AppViewModel {
     }
 
     private func considerCaptureOnboarding() {
-        guard promptsForCapture else { return }
+        guard !reviewMode, promptsForCapture else { return }
         if captureStatus?.installed == true {
             defaults.set(true, forKey: Self.capturePromptedKey)
             return
@@ -423,32 +525,21 @@ final class AppViewModel {
             comparison = nil
             return
         }
-        let baseline = await indexer.loadDetail(for: baseRecord)
-        let candidate = await indexer.loadDetail(for: candRecord)
-        comparison = comparator.compare(baseline: baseline, candidate: candidate)
-    }
-
-    private func indexSelectedProject() async {
-        guard let project = selectedProject else { return }
-        isIndexing = true
-        defer { isIndexing = false }
+        let token = UUID()
+        comparisonGeneration = token
         do {
-            let (result, structure) = try await indexer.index(
-                project: project,
-                store: requireStore(),
-                structure: projectStructure
-            )
-            projectStructure = structure
-            if result.imported > 0 {
-                statusMessage = "Indexed \(result.imported) new local build\(result.imported == 1 ? "" : "s")."
-            }
+            let store = try requireStore()
+            let result = try await indexer.compare(store.detail(for: baseRecord), store.detail(for: candRecord))
+            if token == comparisonGeneration { comparison = result }
         } catch {
-            errorMessage = error.localizedDescription
+            if token == comparisonGeneration { errorMessage = error.localizedDescription }
         }
     }
 
     private func reloadProjects() async throws {
-        projects = try await requireStore().allProjects()
+        knownProjects = try await requireStore().allProjects()
+        projects = knownProjects.filter { !projectRules.excluded.contains($0.id) }
+        syncHelper()
     }
 
     @discardableResult
@@ -457,5 +548,118 @@ final class AppViewModel {
             throw GradleLensError.database("History store is not ready.")
         }
         return store
+    }
+}
+
+extension AppViewModel {
+    var pendingSuggestions: Int {
+        let known = Set(knownProjects.map(\.id)).union(projectRules.excluded)
+        return suggestions.projects.filter { !known.contains($0.id) }.count
+    }
+
+    func previewProjects(_ rules: ProjectRules) async -> ProjectSuggestions {
+        await discovery.suggestions(for: rules)
+    }
+
+    private func syncHelper() {
+        guard syncsProjectList, captureInstaller.status().matchesBundled else { return }
+        do {
+            try captureInstaller.syncIncludedProjects(projects.map(\.id))
+            scopeError = nil
+        } catch {
+            scopeError = "Automatic capture could not update its project list. Previous choices may still apply. " + error.localizedDescription
+        }
+    }
+
+    func applyProjects(_ rules: ProjectRules, candidates: [GradleProject], included: Set<String>) async throws {
+        let store = try requireStore()
+        var next = rules
+        var additions: [GradleProject] = []
+        let known = Set(knownProjects.map(\.id))
+        for project in candidates {
+            if included.contains(project.id) {
+                if !known.contains(project.id) { additions.append(project) }
+                next.excluded.remove(project.id)
+            } else {
+                next.excluded.insert(project.id)
+            }
+        }
+        let planned = (knownProjects + additions).filter { !next.excluded.contains($0.id) }
+        if syncsProjectList, captureInstaller.status().matchesBundled {
+            try captureInstaller.syncIncludedProjects(planned.map(\.id))
+            scopeError = nil
+        }
+        let all: [GradleProject]
+        do {
+            try await store.updateProjects(additions, rules: next)
+            all = try await store.allProjects()
+        } catch {
+            syncHelper()
+            throw error
+        }
+        let active = all.filter { !next.excluded.contains($0.id) }
+        projectRules = next
+        knownProjects = all
+        projects = active
+        unreadProjects.formIntersection(Set(active.map(\.id)))
+        if selectedProject == nil { await selectProject(active.first?.id) }
+        suggestions = ProjectSuggestions()
+        statusMessage = "Watching \(active.count) project\(active.count == 1 ? "" : "s")"
+    }
+
+    func checkForUpdates(discover: Bool = true, force: Bool = false) async {
+        guard !monitorBusy, !showProjectManager, !isLoading, store != nil else { return }
+        monitorBusy = true
+        defer { monitorBusy = false }
+        do {
+            let store = try requireStore()
+            if discover {
+                let rules = projectRules
+                let result = await discovery.suggestions(for: rules)
+                guard rules == projectRules, !showProjectManager, !Task.isCancelled else { return }
+                suggestions = result
+                if rules.includeNew {
+                    let existing = Set(knownProjects.map(\.id)).union(rules.excluded)
+                    let new = result.projects.filter { !existing.contains($0.id) }
+                    for project in new {
+                        guard rules == projectRules, !Task.isCancelled else { return }
+                        try await store.upsertProject(project)
+                    }
+                    if !new.isEmpty {
+                        try await reloadProjects()
+                        if selectedProject == nil { await selectProject(projects.first?.id) }
+                    }
+                }
+            }
+            let changed = await monitor.changed(projects, force: force)
+            for project in changed {
+                guard !Task.isCancelled else { return }
+                guard !showProjectManager, projects.contains(where: { $0.id == project.id }) else { continue }
+                if selectedProjectID == project.id {
+                    if !isIndexing { await refresh(automatic: true) }
+                } else {
+                    let (result, _) = try await indexer.index(project: project, store: store)
+                    guard projects.contains(where: { $0.id == project.id }) else { continue }
+                    if selectedProjectID == project.id {
+                        if !isIndexing { await refresh(automatic: true) }
+                    } else if result.imported > 0 {
+                        unreadProjects.insert(project.id)
+                    }
+                }
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func monitorProjects() async {
+        var tick = 0
+        while !Task.isCancelled {
+            await checkForUpdates(discover: tick % 20 == 0, force: tick % 100 == 0)
+            tick += 1
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+        }
     }
 }

@@ -45,38 +45,44 @@ Stateful and I/O-bound services are therefore `actor`s. Awaiting them from the v
 model hops off the main actor. Stateless parsers (`ProfileReportParser`,
 `ProjectStructureReader`) are structs and are only called from those actors.
 
-## Local data sources (v1)
+## Run evidence
 
-| Feature | Source | Notes |
-|---|---|---|
-| Recent projects | App SQLite + Android Studio / IntelliJ `recentProjects.xml` | `$USER_HOME$` expanded locally |
-| Build history | `<project>/build/reports/profile/profile-*.html` plus `build/reports/gradlelens/scan-*.json` | HTML is the fallback; scan JSON is preferred when both exist |
-| Build compare | Two `BuildDetail` values | Duration / phase / task deltas, cache flips, appeared/disappeared |
-| Trends | Same command key + date range over local history | Duration chart, outcome strip, median / p95 / fail rate |
-| Cache overview | `$GRADLE_USER_HOME/caches/build-cache-1` (default `~/.gradle/…`) | Metadata only; blobs are not parsed |
-| Project structure | `settings.gradle(.kts)` + module `build.gradle(.kts)` | No Tooling API / no `./gradlew` |
-| Gradle version | `gradle/wrapper/gradle-wrapper.properties` | Parsed as text; never downloaded |
-| Git | `/usr/bin/git` (`rev-parse`, `status`, `log`) | `GIT_TERMINAL_PROMPT=0`; no fetch/push |
+The native application imports artifacts without executing builds. The user can invoke the packaged `gradlelens-run.zsh` from a Gradle root. It passes a single init script to Gradle unless the selected home already has a matching copy. The Gradle service records [task completion events](https://docs.gradle.org/current/javadoc/org/gradle/build/event/BuildEventsListenerRegistry.html). A [dataflow action](https://docs.gradle.org/current/javadoc/org/gradle/api/flow/FlowProviders.html) delivers the work result to the service through a JDK Consumer. Capturing the script-specific class as a flow parameter broke a warm daemon switching between cache modes. Keep the concurrent-client and following blocked-output cases together when testing changes to this boundary.
 
-The Gradle Tooling API is a JVM library. Invoking it (or the wrapper) is avoided
-so the app cannot trigger a distribution download. Richer capture comes from the
-optional init script at `Sources/GradleLensCore/Resources/gradlelens.init.gradle.kts`
-(`Scripts/install-capture.sh` copies it to `~/.gradle/init.d`). It writes local
-JSON only. The indexer pairs a scan with a `--profile` HTML file when their
-start times are within 30 seconds.
+| Input | Meaning |
+| --- | --- |
+| Schema 3, client | The launcher creates a fresh private staging directory. The helper publishes events there. The launcher wraps that payload with client start, end, exit and explicit options, then moves the result into the inbox. The launcher returns the Gradle status. |
+| Schema 2, work | Standalone helper. Time is first task start to last task end or unavailable. Gradle work can finish before a final client failure. |
+| Schema 1, legacy | Older JSON from `build/reports/gradlelens`. Cached timestamps can be stale. Positive results are unverified. |
+| HTML | Root `build/reports/profile`. Reported total and available measurements only. The parser reads the report generator and requires a credible timestamp. |
 
-## Persistence
+The runtime collector creates a UUID inside the build service. Never put per-run identity or first-start time in cached service parameters. The terminal session UUID selects a staging directory. The nested event ID identifies the database record. Times are epoch milliseconds in JSON and seconds in Swift. Captured task outcomes distinguish executed, failed, skipped, no source, up-to-date and restored outputs. [Task execution reasons](https://docs.gradle.org/current/javadoc/org/gradle/tooling/events/task/TaskExecutionResult.html) are reduced to categories. Unrecognized messages carry no specific explanation. The collector only checks small Git HEAD and loose ref files. Worktrees, packed refs and dirty state can be unavailable. No Git process runs in Gradle.
 
-`BuildHistoryStore` owns a single SQLite connection (system `libsqlite3`, no SPM
-dependency) at:
+The launcher records an allowlist of explicit arguments. Gradle can replay stale start parameters during configuration-cache reuse. Worker count and explicit cache/parallel options come from the command line. The activation flag alone cannot prove a cache hit. An omitted task selector makes a run ineligible. Never use properties, raw logs or stack traces as implicit workload identifiers.
 
-```
-~/Library/Application Support/GradleLens/history.sqlite
-```
+## Project discovery and monitoring
 
-Tables: `projects` (keyed by absolute path) and `builds` (unique on `profile_path`
-so re-indexing is idempotent). Removing a project from the list deletes only the
-index row (cascade); user files are never touched.
+`ProjectDiscoveryService` combines selected IDE recents with watched folders and deduplicates resolved roots. The interactive preview keeps changes local until Apply. Project choices and explicit exclusions live alongside history in SQLite. The stored project list minus exclusions determines which reports to index. Forgetting an indexed project records an exclusion to prevent immediate reimport. Review mode keeps the same rules in memory.
+
+While the window is open, `ReportMonitor` checks report directory modification times about every three seconds. A full pass every 100 checks covers in-place edits. The app checks discovery sources every 20 checks. New background imports mark the project menu without switching the selected run. These are polling intervals, so app suspension and long imports can increase latency.
+
+When the matching helper is installed, the app publishes the included canonical paths to `gradlelens/projects-v1.txt` in the Gradle user home. The collector reads it at close, outside configuration-cache state. No automatic report is created for a missing list or unlisted path. An explicit launcher session bypasses this filter. The init script still loads for the entire Gradle home.
+
+## Index and retention
+
+`BuildIndexer` reads root report directories and `.gradle/gradlelens/runs` on selection, refresh and activation. A size and modification stamp skips unchanged sources. The stamp is an optimization and can miss a same-size edit preserving mtime. Malformed, unsupported or oversized files surface import issues. Limits are 32 MiB per report and 100,000 task rows per new capture. HTML and JSON remain independent records even when generated together. Counts may include both.
+
+`BuildHistoryStore` owns a SQLite connection at `~/Library/Application Support/GradleLens/history.sqlite`. A transaction migrates the earlier schema and invalidates inferred successes. Projects use absolute paths, builds have unique source paths and IDs, and snapshots store normalized task and phase JSON alongside the indexing stamp. Snapshot and summary updates commit together. A missing source leaves retained detail intact. Removing a project cascades over its index. History has no automatic expiry or 2,000-row cutoff. The current view loads the project's summaries in memory. Task inspection uses SQLite JSON traversal to retrieve the last 20 observations for an exact task and request list.
+
+`SupportingEvidenceReader` processes an explicitly chosen UTF-8 console log or JUnit report in memory. A console file needs one completion marker. JUnit XML rejects custom entities and DTDs. Neither is automatically associated to an invocation.
+
+## Analysis
+
+Duration comparisons require two complete eligible successes with identical project, relative working directory, ordered requests, exclusions, time basis, recorded flags, worker limit, Gradle and JDK versions and branch. Missing fields can match other missing fields. A match cannot establish identical inputs, properties, machine state or daemon warmth. Failed candidates can use a previous matching success for investigation. The comparison hides a performance verdict when runs differ or fail. Task diffs require two nonempty unambiguous snapshots. Missing tasks are described as unobserved.
+
+A timeline displays measured offsets relative to the first task. Span includes gaps, busy time is the interval union and work is the sum. Overlap prevents adding task deltas to predict elapsed savings. No worker assignment or critical path is inferred.
+
+Trends use the most recent eligible success as the reference for a selected command and range. The [trend dashboard](TRENDS.md) calculates P50, P90 and P99 by linear interpolation at (n − 1) × p over individual samples per metric, both per calendar interval and across the selected range. Profile measurements have a separate descriptive distribution. Only an eligible latest run receives a delta against 5–20 earlier matched successes, excluding itself. The failure rate uses known outcomes in the selection. Counts and exclusions remain visible.
 
 ## Concurrency model
 

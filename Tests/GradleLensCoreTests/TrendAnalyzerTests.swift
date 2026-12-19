@@ -58,11 +58,11 @@ struct TrendAnalyzerTests {
         #expect(snapshot.runs.count == 3)
         #expect(snapshot.stats.failed == 1)
         #expect(abs(snapshot.stats.failureRate - (1.0 / 3.0)) < 0.000_1)
-        #expect(snapshot.stats.medianDuration == 12) // 3 samples: 10, 12, 20
+        #expect(snapshot.stats.medianDuration == 11)
         #expect(snapshot.stats.minDuration == 10)
-        #expect(snapshot.stats.maxDuration == 20)
-        #expect(snapshot.stats.latestDuration == 20)
-        #expect(snapshot.stats.latestVsMedian == 8)
+        #expect(snapshot.stats.maxDuration == 12)
+        #expect(snapshot.stats.latestDuration == nil)
+        #expect(snapshot.stats.latestVsMedian == nil)
 
         range.preset = .custom
         range.customStart = now.addingTimeInterval(-3500)

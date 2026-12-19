@@ -2,220 +2,294 @@ import Charts
 import GradleLensCore
 import SwiftUI
 
+private struct TrendRequest: Equatable {
+    let runs: [BuildRecord]
+    let resolution: TrendResolution
+    let task: String?
+    let profiles: Bool
+}
+
 struct TrendView: View {
     @Bindable var viewModel: AppViewModel
+    @State private var dashboard: TrendDashboard?
+    @State private var problem: String?
+    @State private var slowestFirst = false
+    @State private var page = 1
 
     var body: some View {
         Group {
-            if viewModel.commandSeries.isEmpty {
-                EmptyStateView(
-                    systemImage: "chart.xyaxis.line",
-                    title: "No runs to chart",
-                    message: "Index some local builds first. Trends group the same Gradle command over the range you pick."
+            if let snapshot = viewModel.trendSnapshot {
+                let request = TrendRequest(
+                    runs: snapshot.runs, resolution: viewModel.trendResolution, task: viewModel.trendTask,
+                    profiles: viewModel.trendSource == .profile ||
+                        (viewModel.trendSource == nil && snapshot.runs.allSatisfy { $0.context.basis == .profile })
                 )
-            } else if let snapshot = viewModel.trendSnapshot {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        header(snapshot)
-                        rangeBar
-                        statsRow(snapshot.stats)
-                        durationChart(snapshot)
-                        outcomeStrip(snapshot)
-                        runTable(snapshot)
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 16) {
+                            filters(snapshot).id("top")
+                            if let dashboard {
+                                overview(snapshot, dashboard)
+                                if let current = dashboard.series.first(where: { $0.metric == viewModel.trendMetric }) ?? dashboard.series.first {
+                                    chart(current, snapshot: snapshot, dashboard: dashboard, scroll: scroll)
+                                    breakdown(dashboard, current: current, scroll: scroll)
+                                } else {
+                                    Text("No matching measurements. Check the source, branch and date range or capture a successful run.")
+                                        .foregroundStyle(.secondary)
+                                }
+                                if !dashboard.volume.isEmpty { volume(dashboard) }
+                                runs(snapshot, dashboard: dashboard).id("runs")
+                            } else if let problem {
+                                Text(problem).foregroundStyle(.red)
+                            } else {
+                                ProgressView("Calculating distributions…").padding()
+                            }
+                        }.padding(20)
                     }
-                    .padding(20)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onChange(of: snapshot.commandKey) { _, _ in scroll.scrollTo("top", anchor: .top) }
                 }
+                .task(id: request) {
+                    dashboard = nil
+                    problem = nil
+                    page = 1
+                    do {
+                        let result = try await viewModel.dashboard(for: request.runs, resolution: request.resolution,
+                                                                  task: request.task, profiles: request.profiles)
+                        guard !Task.isCancelled else { return }
+                        if !result.series.contains(where: { $0.metric == viewModel.trendMetric }) {
+                            viewModel.trendMetric = result.series.first?.metric ?? .elapsed
+                        }
+                        dashboard = result
+                    } catch {
+                        if !Task.isCancelled { problem = error.localizedDescription }
+                    }
+                }
+            } else {
+                EmptyStateView(systemImage: "chart.xyaxis.line", title: "No runs to chart",
+                               message: "Capture a build or open sample trends to explore the charts.")
             }
         }
         .navigationTitle("Trends")
-        .navigationSubtitle(viewModel.selectedCommandOrDefault ?? "")
-    }
-
-    private func header(_ snapshot: TrendSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(snapshot.commandKey)
-                    .font(.title2.weight(.semibold))
-                    .lineLimit(2)
-                Spacer()
-                Button("Close") {
-                    viewModel.showingTrends = false
-                }
-            }
-            if snapshot.stats.count >= 2, let delta = snapshot.stats.latestVsMedian {
-                let slower = delta > 0.000_5
-                Text(slower
-                     ? "Latest run is \(DurationFormat.display(delta)) slower than the median in this range."
-                     : "Latest run is \(DurationFormat.display(abs(delta))) faster than the median in this range.")
-                    .foregroundStyle(slower ? Color.orange : Color.green)
-            }
+        .onChange(of: viewModel.trendRange) { _, _ in viewModel.trendSelection = nil }
+        .onChange(of: viewModel.trendResolution) { _, _ in viewModel.trendSelection = nil }
+        .onChange(of: viewModel.trendSource) { _, _ in
+            viewModel.trendBranch = nil
+            viewModel.trendSelection = nil
         }
+        .onChange(of: viewModel.trendBranch) { _, _ in viewModel.trendSelection = nil }
+        .onChange(of: viewModel.trendSelection) { _, _ in page = 1 }
     }
 
-    private var rangeBar: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Picker("Range", selection: $viewModel.trendRange.preset) {
-                ForEach(TrendPreset.allCases) { preset in
-                    Text(preset.displayName).tag(preset)
+    private func filters(_ snapshot: TrendSnapshot) -> some View {
+        let sources = Set(viewModel.builds.filter { $0.commandKey == snapshot.commandKey }.map(\.context.basis))
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(snapshot.commandKey).font(.title2.bold()).textSelection(.enabled)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 14)], alignment: .leading) {
+                Picker("Range", selection: $viewModel.trendRange.preset) {
+                    ForEach(TrendPreset.allCases) { Text($0.displayName).tag($0) }
                 }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-
-            if viewModel.trendRange.preset == .custom {
-                HStack {
-                    DatePicker("From", selection: $viewModel.trendRange.customStart, displayedComponents: [.date, .hourAndMinute])
-                    DatePicker("To", selection: $viewModel.trendRange.customEnd, displayedComponents: [.date, .hourAndMinute])
+                Picker("Group by", selection: $viewModel.trendResolution) {
+                    ForEach(TrendResolution.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-            }
-
-            if let snapshot = viewModel.trendSnapshot, !snapshot.branches.isEmpty {
-                Picker("Branch", selection: $viewModel.trendBranch) {
-                    Text("All branches").tag(Optional<String>.none)
-                    ForEach(snapshot.branches, id: \.self) { branch in
-                        Text(branch).tag(Optional(branch))
+                if !snapshot.branches.isEmpty {
+                    Picker("Branch", selection: $viewModel.trendBranch) {
+                        Text("All branches").tag(String?.none)
+                        ForEach(snapshot.branches, id: \.self) { Text($0).tag(Optional($0)) }
                     }
                 }
-                .frame(maxWidth: 260)
-            }
-        }
-    }
-
-    private func statsRow(_ stats: TrendStats) -> some View {
-        HStack(spacing: 16) {
-            stat("Runs", "\(stats.count)")
-            stat("Failed", "\(stats.failed)")
-            stat("Fail rate", stats.count == 0 ? "—" : stats.failureRate.formatted(.percent.precision(.fractionLength(0))))
-            stat("Median", stats.medianDuration.map(DurationFormat.display) ?? "—")
-            stat("Fastest", stats.minDuration.map(DurationFormat.display) ?? "—")
-            stat("Slowest", stats.maxDuration.map(DurationFormat.display) ?? "—")
-            stat("p95", stats.p95Duration.map(DurationFormat.display) ?? "—")
-        }
-    }
-
-    private func stat(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title.uppercased())
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.body.monospacedDigit().weight(.medium))
-        }
-        .frame(minWidth: 64, alignment: .leading)
-    }
-
-    private func durationChart(_ snapshot: TrendSnapshot) -> some View {
-        GroupBox("Duration") {
-            if snapshot.runs.count < 2 {
-                Text("Need at least two runs in this range to chart a trend.")
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                Chart(snapshot.runs) { run in
-                    LineMark(
-                        x: .value("When", run.startedAt),
-                        y: .value("Duration", run.duration)
-                    )
-                    .interpolationMethod(.catmullRom)
-                    .foregroundStyle(Color.accentColor.opacity(0.55))
-
-                    PointMark(
-                        x: .value("When", run.startedAt),
-                        y: .value("Duration", run.duration)
-                    )
-                    .foregroundStyle(pointColor(run.outcome))
-                    .symbolSize(run.id == viewModel.selectedBuildID ? 80 : 40)
-
-                    if let median = snapshot.stats.medianDuration {
-                        RuleMark(y: .value("Median", median))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                            .foregroundStyle(Color.secondary.opacity(0.7))
-                            .annotation(position: .top, alignment: .trailing) {
-                                Text("median \(DurationFormat.display(median))")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                    }
-                }
-                .chartYAxis {
-                    AxisMarks(position: .leading) { value in
-                        AxisGridLine()
-                        AxisValueLabel {
-                            if let seconds = value.as(TimeInterval.self) {
-                                Text(DurationFormat.display(seconds))
-                            }
+                if sources.count > 1 {
+                    Picker("Source", selection: $viewModel.trendSource) {
+                        Text("All sources").tag(TimingBasis?.none)
+                        ForEach(sources.sorted { $0.rawValue < $1.rawValue }, id: \.self) {
+                            Text($0.rawValue).tag(Optional($0))
                         }
                     }
                 }
-                .frame(minHeight: 220)
-                .padding(.vertical, 8)
+            }.pickerStyle(.menu)
+            if viewModel.trendRange.preset == .custom {
+                DatePicker("From", selection: $viewModel.trendRange.customStart)
+                DatePicker("To", selection: $viewModel.trendRange.customEnd)
             }
         }
     }
 
-    private func outcomeStrip(_ snapshot: TrendSnapshot) -> some View {
-        GroupBox("Outcomes") {
-            if snapshot.runs.isEmpty {
-                Text("No runs in this range.")
-                    .foregroundStyle(.secondary)
-            } else {
-                Chart(snapshot.runs) { run in
-                    PointMark(
-                        x: .value("When", run.startedAt),
-                        y: .value("Outcome", 1)
-                    )
-                    .foregroundStyle(pointColor(run.outcome))
-                    .symbolSize(48)
-                }
-                .chartYAxis(.hidden)
-                .chartYScale(domain: 0...2)
-                .frame(height: 44)
-                .padding(.vertical, 4)
+    private func overview(_ snapshot: TrendSnapshot, _ dashboard: TrendDashboard) -> some View {
+        let stats = snapshot.stats
+        return VStack(alignment: .leading, spacing: 8) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 105))], alignment: .leading, spacing: 10) {
+                RunMetric("Runs", stats.count.formatted())
+                RunMetric("Failed", stats.failed.formatted())
+                if stats.unknown > 0 { RunMetric("Unknown", stats.unknown.formatted()) }
+                RunMetric("Failure rate", stats.succeeded + stats.failed == 0 ? "—" : stats.failureRate.formatted(.percent.precision(.fractionLength(1))))
+                RunMetric("Included", dashboard.included.formatted())
+                RunMetric("Total included time", dashboard.included == 0 ? "—" : DurationFormat.display(dashboard.cumulativeTime))
+            }
+            if dashboard.profiles {
+                Text("Profile measurements only · Excludes known failures. Unknown outcomes may include failed builds.")
+                    .foregroundStyle(.orange)
+            } else if let anchor = dashboard.anchor {
+                Text("\(anchor.context.basis.rawValue) · Matching successes on \(anchor.gitBranch ?? "unknown branch") · \(stats.count - dashboard.included) excluded. Failure rate uses all known outcomes.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if let delta = stats.latestVsMedian {
+                Text("Latest run \(DurationFormat.signed(delta)) vs the median of \(min(20, stats.included - 1)) previous matches.")
+                    .font(.callout)
             }
         }
     }
 
-    private func runTable(_ snapshot: TrendSnapshot) -> some View {
-        GroupBox("Runs (\(snapshot.runs.count))") {
-            Table(snapshot.runs.reversed(), selection: runSelection) {
-                TableColumn("When") { run in
-                    Text(run.startedAt.formatted(date: .abbreviated, time: .shortened))
+    private func chart(_ series: MetricSeries, snapshot: TrendSnapshot, dashboard: TrendDashboard, scroll: ScrollViewProxy) -> some View {
+        let bucket = selectedBucket(series)
+        return RunPanel {
+            HStack {
+                Picker("Metric", selection: $viewModel.trendMetric) {
+                    ForEach(dashboard.series) { Text($0.metric.rawValue).tag($0.metric) }
+                }.frame(maxWidth: 310)
+                Spacer()
+                if !dashboard.tasks.isEmpty {
+                    Menu {
+                        ForEach(dashboard.tasks, id: \.self) { path in
+                            Button(path) {
+                                viewModel.trendTask = path
+                                viewModel.trendMetric = .individual
+                            }
+                        }
+                    } label: { Label("Inspect task", systemImage: "checklist") }
+                    .fixedSize()
                 }
-                .width(min: 140)
-                TableColumn("Duration") { run in
-                    Text(DurationFormat.display(run.duration))
-                        .font(.body.monospacedDigit())
-                }
-                .width(min: 80)
-                TableColumn("Result") { run in
-                    StatusBadge(outcome: run.outcome)
-                }
-                .width(min: 90)
-                TableColumn("Branch") { run in
-                    Text(run.gitBranch ?? "—")
+            }
+            if series.metric == .individual, let task = viewModel.trendTask {
+                Text(task).font(.headline.monospaced()).textSelection(.enabled)
+            }
+            Text(series.metric.explanation).foregroundStyle(.secondary).font(.callout)
+            PercentileLineChart(series: series, selection: $viewModel.trendSelection, resolution: viewModel.trendResolution,
+                                runs: snapshot.runs, inspect: { id in Task { await viewModel.openTrendRun(id) } })
+            HStack {
+                if let bucket {
+                    Text(bucket.interval.start.formatted(date: .abbreviated, time: .shortened))
+                    Button("Show runs") { scroll.scrollTo("runs", anchor: .top) }.buttonStyle(.link)
+                    Button("Clear") { viewModel.trendSelection = nil }.buttonStyle(.link)
+                } else {
+                    Text(series.buckets.count == 1 ? "Select a point to open the run." : "Select a point to inspect its runs.")
                         .foregroundStyle(.secondary)
                 }
+                Spacer()
+                Text("n = \((bucket?.values ?? series.summary).count.formatted())").monospacedDigit()
+            }.font(.callout)
+            if let smallest = series.buckets.map(\.values.count).min(), smallest < 100 {
+                Text("Some intervals have fewer than 100 samples. P99 can be close to the maximum. Below 10, P90 is also sensitive to individual runs.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            .frame(minHeight: 180)
         }
     }
 
-    private var runSelection: Binding<UUID?> {
-        Binding(
-            get: { viewModel.selectedBuildID },
-            set: { newValue in
-                Task { await viewModel.selectBuild(newValue) }
-            }
-        )
+    private func breakdown(_ dashboard: TrendDashboard, current: MetricSeries, scroll: ScrollViewProxy) -> some View {
+        RunPanel {
+            Text("Percentiles across the full range").font(.headline)
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 9) {
+                GridRow {
+                    Text("Metric").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Samples")
+                    Text("P50").foregroundStyle(.blue)
+                    Text("P90").foregroundStyle(.purple)
+                    Text("P99").foregroundStyle(.orange)
+                }.font(.caption.bold())
+                ForEach(dashboard.series) { row in
+                    Divider()
+                    GridRow {
+                        Button {
+                            viewModel.trendMetric = row.metric
+                            viewModel.trendSelection = nil
+                            scroll.scrollTo("top", anchor: .top)
+                        } label: {
+                            HStack {
+                                Image(systemName: row.id == current.id ? "chart.xyaxis.line" : "chevron.right")
+                                    .frame(width: 16)
+                                Text(row.metric.rawValue)
+                            }
+                        }.buttonStyle(.link).help(row.metric.explanation)
+                        Text(row.summary.count.formatted()).gridColumnAlignment(.trailing)
+                        Text(row.metric.display(row.summary.p50)).gridColumnAlignment(.trailing)
+                        Text(row.metric.display(row.summary.p90)).gridColumnAlignment(.trailing)
+                        Text(row.metric.display(row.summary.p99)).gridColumnAlignment(.trailing)
+                    }.fontWeight(row.id == current.id ? .semibold : .regular)
+                }
+            }.monospacedDigit()
+            Text("P50 is the median. P90 and P99 mark the upper 10% and 1%. Calculated from individual samples with linear interpolation. A run without the measurement is omitted.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 
-    private func pointColor(_ outcome: BuildOutcome) -> Color {
-        switch outcome {
-        case .succeeded: .green
-        case .failed: .red
-        case .unknown: .secondary
+    private func volume(_ dashboard: TrendDashboard) -> some View {
+        RunPanel {
+            Text("Build volume and outcomes").font(.headline)
+            Text("All recorded outcomes in the selection, including runs excluded from performance metrics.")
+                .font(.callout).foregroundStyle(.secondary)
+            Chart {
+                ForEach(dashboard.volume) { bucket in
+                    ForEach(BuildOutcome.allCases) { outcome in
+                        if let count = bucket.outcomes[outcome] {
+                            BarMark(
+                                x: .value("Period", bucket.id, unit: viewModel.trendResolution.component),
+                                y: .value("Runs", count),
+                                stacking: .standard
+                            )
+                            .foregroundStyle(by: .value("Outcome", outcome.displayName))
+                        }
+                    }
+                }
+            }
+            .chartForegroundStyleScale(["Succeeded": Color.teal, "Failed": Color.red, "Unknown": Color.gray])
+            .chartYAxisLabel("Runs").frame(height: 145)
+        }
+    }
+
+    private func selectedBucket(_ series: MetricSeries) -> TrendBucket? {
+        guard let selected = viewModel.trendSelection else { return nil }
+        return series.buckets.first { $0.id == selected }
+    }
+
+    private func runs(_ snapshot: TrendSnapshot, dashboard: TrendDashboard) -> some View {
+        let series = dashboard.series.first { $0.metric == viewModel.trendMetric }
+        let interval = series.flatMap(selectedBucket)?.interval
+        let values = series?.samples ?? [:]
+        var rows = snapshot.runs.reversed().filter { run in
+            guard let interval else { return true }
+            return run.startedAt >= interval.start && run.startedAt < interval.end && values[run.id] != nil
+        }
+        if slowestFirst { rows.sort { values[$0.id, default: -1] > values[$1.id, default: -1] } }
+        return RunPanel {
+            HStack {
+                Text("Runs · \(rows.count.formatted())").font(.headline)
+                if interval != nil {
+                    Button("Clear interval") { viewModel.trendSelection = nil }.buttonStyle(.link)
+                }
+                Spacer()
+                Picker("Order", selection: $slowestFirst) {
+                    Text("Newest").tag(false)
+                    Text("Highest value").tag(true)
+                }.fixedSize().labelsHidden()
+            }
+            if let metric = series?.metric { Text(metric.rawValue).font(.caption).foregroundStyle(.secondary) }
+            ForEach(rows.prefix(page * 40)) { run in
+                Button {
+                    Task { await viewModel.openTrendRun(run.id) }
+                } label: {
+                    HStack {
+                        StatusBadge(outcome: run.outcome)
+                        Text(run.startedAt.runTimestamp).font(.callout.monospacedDigit())
+                        if let branch = run.gitBranch { Text(branch).lineLimit(1).foregroundStyle(.secondary) }
+                        Spacer()
+                        if let value = values[run.id], let metric = series?.metric {
+                            Text(metric.display(value)).monospacedDigit()
+                        } else {
+                            Text("Excluded · \(run.durationLabel)").foregroundStyle(.secondary)
+                        }
+                        Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+            if rows.count > page * 40 { Button("Show more runs") { page += 1 } }
         }
     }
 }

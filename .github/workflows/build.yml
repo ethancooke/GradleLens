@@ -63,3 +63,24 @@ jobs:
             exit 1
           fi
           echo "arm64-only: OK"
+
+  capture:
+    name: Real Gradle ${{ matrix.gradle }} on JDK 21
+    runs-on: macos-26
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        gradle: ['9.7.0', '9.7.1', '9.8.2']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: ${{ matrix.gradle }}
+          cache-disabled: true
+      - name: Capture, clean and replay in an isolated project
+        run: Scripts/test-capture.sh

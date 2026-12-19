@@ -111,6 +111,7 @@ if (( ${#BUNDLES[@]} )); then
         cp -R "$b" "$APP/Contents/Resources/"
         if [[ -f "$b/gradlelens.init.gradle.kts" ]]; then
             cp "$b/gradlelens.init.gradle.kts" "$APP/Contents/Resources/"
+            cp "$b/gradlelens-run.zsh" "$APP/Contents/Resources/"
         fi
     done
 fi

@@ -7,10 +7,12 @@ struct ProjectInspectorView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                Text("Workspace now").font(.headline)
+                Text("These details describe the current checkout and this Mac.").foregroundStyle(.secondary)
                 gitSection
                 structureSection
                 cacheSection
-                captureSection
+
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -23,7 +25,7 @@ struct ProjectInspectorView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     LabeledContent("Branch", value: git.branch ?? "—")
                     LabeledContent("HEAD", value: git.shortHead ?? "—")
-                    LabeledContent("Working tree", value: git.isDirty ? "Dirty (\(git.dirtyFileCount))" : "Clean")
+                    LabeledContent("Working tree", value: git.dirtyFileCount < 0 ? "Unavailable" : git.isDirty ? "Dirty (\(git.dirtyFileCount))" : "Clean")
                     if !git.recentCommits.isEmpty {
                         Divider()
                         Text("Recent commits")
@@ -105,25 +107,4 @@ struct ProjectInspectorView: View {
         }
     }
 
-    private var captureSection: some View {
-        GroupBox("Richer capture") {
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle(
-                    "Record extra Gradle details",
-                    isOn: Binding(
-                        get: { viewModel.isRicherCaptureEnabled },
-                        set: { viewModel.setRicherCaptureEnabled($0) }
-                    )
-                )
-                Text("Optional. Improves pass/fail and task timing. Change this anytime in Settings. The app works from --profile reports without it.")
-                    .foregroundStyle(.secondary)
-                if let status = viewModel.captureStatus, status.installed {
-                    Text(PathFormat.abbreviatingHome(status.path))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-            }
-        }
-    }
 }

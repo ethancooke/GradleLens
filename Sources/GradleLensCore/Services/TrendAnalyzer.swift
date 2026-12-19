@@ -13,8 +13,8 @@ public struct TrendAnalyzer: Sendable {
                 runCount: ordered.count,
                 latestAt: ordered.last?.startedAt ?? .distantPast,
                 failureRate: stats.failureRate,
-                medianDuration: stats.medianDuration ?? 0,
-                recentDurations: Array(ordered.suffix(24).map(\.duration))
+                medianDuration: stats.medianDuration,
+                recentDurations: Array(cohort(ordered).suffix(24).map(\.duration))
             )
         }
         .sorted { lhs, rhs in
@@ -30,9 +30,10 @@ public struct TrendAnalyzer: Sendable {
         branch: String?,
         now: Date = .now
     ) -> TrendSnapshot {
+        let bounds = range.bounds(now: now)
         let runs = builds
             .filter { $0.commandKey == commandKey }
-            .filter { range.contains($0.startedAt, now: now) }
+            .filter { $0.startedAt >= (bounds.start ?? .distantPast) && $0.startedAt <= (bounds.end ?? .distantFuture) }
             .filter { record in
                 guard let branch, !branch.isEmpty else { return true }
                 return record.gitBranch == branch
@@ -53,36 +54,43 @@ public struct TrendAnalyzer: Sendable {
         let succeeded = runs.filter { $0.outcome == .succeeded }.count
         let failed = runs.filter { $0.outcome == .failed }.count
         let unknown = runs.filter { $0.outcome == .unknown }.count
-        let durations = runs.map(\.duration).sorted()
-        let median = median(durations)
-        let latest = runs.last?.duration
-        let latestVsMedian: TimeInterval?
-        if let latest, let median, median > 0 {
-            latestVsMedian = latest - median
-        } else {
-            latestVsMedian = nil
-        }
-        return TrendStats(
-            count: runs.count,
-            succeeded: succeeded,
-            failed: failed,
-            unknown: unknown,
-            failureRate: runs.isEmpty ? 0 : Double(failed) / Double(runs.count),
-            minDuration: durations.first,
-            maxDuration: durations.last,
-            medianDuration: median,
-            p95Duration: percentile(durations, 0.95),
-            latestDuration: latest,
-            latestVsMedian: latestVsMedian
+        let matched = cohort(runs)
+        let durations = matched.map(\.duration).sorted()
+        let prior = matched.dropLast().suffix(20).map(\.duration).sorted()
+        let latest = matched.last?.id == runs.last?.id ? matched.last?.duration : nil
+        let delta = latest.flatMap { value in prior.count >= 5 ? median(prior).map { value - $0 } : nil }
+        var stats = TrendStats(
+            count: runs.count, succeeded: succeeded, failed: failed, unknown: unknown,
+            failureRate: Double(failed) / Double(max(1, succeeded + failed)),
+            minDuration: durations.first, maxDuration: durations.last,
+            medianDuration: median(durations),
+            p95Duration: durations.count >= 20 ? percentile(durations, 0.95) : nil,
+            latestDuration: latest, latestVsMedian: delta
         )
+        stats.included = matched.count
+        stats.basis = matched.last?.context.basis
+        if durations.count >= 5 {
+            stats.lowerQuartile = percentile(durations, 0.25)
+            stats.upperQuartile = percentile(durations, 0.75)
+        }
+        return stats
+    }
+
+    public func cohort(_ runs: [BuildRecord]) -> [BuildRecord] {
+        guard let anchor = runs.last(where: \.eligible) else { return [] }
+        return runs.filter { $0.eligible && anchor.differences(from: $0).isEmpty }
     }
 
     public func percentile(_ sorted: [TimeInterval], _ fraction: Double) -> TimeInterval? {
         guard !sorted.isEmpty else { return nil }
+        guard fraction.isFinite else { return nil }
         if sorted.count == 1 { return sorted[0] }
         let clamped = min(max(fraction, 0), 1)
-        let index = Int((Double(sorted.count - 1) * clamped).rounded())
-        return sorted[min(max(index, 0), sorted.count - 1)]
+        // Linear interpolation (type 7) keeps P50 identical to the ordinary sample median.
+        let position = Double(sorted.count - 1) * clamped
+        let lower = Int(position)
+        let upper = min(sorted.count - 1, lower + 1)
+        return sorted[lower] + (sorted[upper] - sorted[lower]) * (position - Double(lower))
     }
 
     public func median(_ sorted: [TimeInterval]) -> TimeInterval? {

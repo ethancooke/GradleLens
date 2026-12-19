@@ -1,6 +1,6 @@
 import Foundation
 
-public struct LocalScanGit: Sendable, Hashable {
+public struct LocalScanGit: Sendable, Codable, Hashable {
     public let branch: String?
     public let commit: String?
     public let dirty: Bool?
@@ -12,7 +12,7 @@ public struct LocalScanGit: Sendable, Hashable {
     }
 }
 
-public struct LocalScan: Sendable, Hashable {
+public struct LocalScan: Sendable, Codable, Hashable {
     public let sourcePath: String
     public let schemaVersion: Int
     public let startedAt: Date
@@ -64,55 +64,18 @@ public struct LocalScan: Sendable, Hashable {
 
 public enum CaptureMerge {
     public static func report(profile: ProfileReport?, scan: LocalScan?) -> ProfileReport? {
-        switch (profile, scan) {
-        case (nil, nil):
-            return nil
-        case let (profile?, nil):
-            return profile
-        case let (nil, scan?):
-            return ProfileReport(
-                sourcePath: scan.sourcePath,
-                startedAt: scan.startedAt,
-                requestedTasks: scan.requestedTasks,
-                summary: ProfileSummary(
-                    totalBuildTime: scan.duration,
-                    startup: 0,
-                    settingsAndBuildSrc: 0,
-                    loadingProjects: 0,
-                    configuringProjects: 0,
-                    artifactTransforms: 0,
-                    taskExecution: scan.taskExecution ?? scan.tasks.reduce(0) { $0 + $1.duration }
-                ),
-                configuration: [],
-                dependencyResolution: [],
-                artifactTransforms: [],
-                projectTotals: [],
-                tasks: scan.tasks,
-                declaredOutcome: scan.outcome
-            )
-        case let (profile?, scan?):
-            return ProfileReport(
-                sourcePath: scan.sourcePath,
-                startedAt: scan.startedAt,
-                requestedTasks: scan.requestedTasks.isEmpty ? profile.requestedTasks : scan.requestedTasks,
-                summary: ProfileSummary(
-                    totalBuildTime: scan.duration > 0 ? scan.duration : profile.summary.totalBuildTime,
-                    startup: profile.summary.startup,
-                    settingsAndBuildSrc: profile.summary.settingsAndBuildSrc,
-                    loadingProjects: profile.summary.loadingProjects,
-                    configuringProjects: profile.summary.configuringProjects,
-                    artifactTransforms: profile.summary.artifactTransforms,
-                    taskExecution: profile.summary.taskExecution > 0
-                        ? profile.summary.taskExecution
-                        : (scan.taskExecution ?? profile.summary.taskExecution)
-                ),
-                configuration: profile.configuration,
-                dependencyResolution: profile.dependencyResolution,
-                artifactTransforms: profile.artifactTransforms,
-                projectTotals: profile.projectTotals,
-                tasks: scan.tasks.isEmpty ? profile.tasks : scan.tasks,
-                declaredOutcome: scan.outcome
-            )
-        }
+        guard let scan else { return profile }
+        return ProfileReport(
+            sourcePath: scan.sourcePath,
+            startedAt: scan.startedAt,
+            requestedTasks: scan.requestedTasks,
+            summary: ProfileSummary(
+                totalBuildTime: scan.duration, startup: 0, settingsAndBuildSrc: 0,
+                loadingProjects: 0, configuringProjects: 0, artifactTransforms: 0,
+                taskExecution: 0, available: []
+            ),
+            configuration: [], dependencyResolution: [], artifactTransforms: [], projectTotals: [],
+            tasks: scan.tasks, declaredOutcome: scan.outcome
+        )
     }
 }

@@ -50,17 +50,15 @@ public struct IDERecentProjectsReader: Sendable {
             applicationSupport.appendingPathComponent("JetBrains", isDirectory: true),
         ]
         for root in roots {
-            guard
-                let enumerator = FileManager.default.enumerator(
-                    at: root,
-                    includingPropertiesForKeys: [.isRegularFileKey],
-                    options: [.skipsHiddenFiles]
-                )
-            else { continue }
-            for case let file as URL in enumerator {
-                if file.lastPathComponent == "recentProjects.xml" {
-                    files.append(file)
-                }
+            let products = (try? FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+            )) ?? []
+            for product in products {
+                let name = product.lastPathComponent
+                guard name.hasPrefix("AndroidStudio") || name.hasPrefix("IntelliJIdea")
+                    || name.hasPrefix("IdeaIC") || name.hasPrefix("IdeaIU") else { continue }
+                let file = product.appendingPathComponent("options/recentProjects.xml")
+                if FileManager.default.isReadableFile(atPath: file.path) { files.append(file) }
             }
         }
         return files

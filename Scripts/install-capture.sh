@@ -10,6 +10,10 @@ if [[ ! -f "$SRC" ]]; then
     exit 1
 fi
 mkdir -p "$DEST_DIR"
-cp "$SRC" "$DEST"
+if [[ -e "$DEST" || -L "$DEST" ]]; then
+    echo "Existing helper at $DEST. Review it before installing." >&2
+    exit 1
+fi
+cp -n "$SRC" "$DEST"
 echo "Installed $DEST"
-echo "New Gradle builds will write JSON under build/reports/gradlelens/ (offline, local only)."
+echo "Open GradleLens and choose Manage projects. Only included roots receive automatic reports."

@@ -6,62 +6,93 @@ struct CaptureOnboardingView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Optional: richer Gradle capture")
-                .font(.title2.weight(.semibold))
-            Text("GradleLens already works. It reads the --profile reports Gradle writes on this Mac.")
-            Text("If you turn this on, GradleLens places a small helper in ~/.gradle/init.d. After that, your own Gradle builds also write a local report with real pass/fail, task start times, and the git branch at that moment. Nothing is uploaded.")
-            Text("You can change this later in Settings.")
-                .foregroundStyle(.secondary)
+            Label("Capture a Gradle run", systemImage: "terminal").font(.title2.bold())
+            Text("Run this in Terminal from the project root. Replace build with your usual tasks. GradleLens never executes your project.")
+            if let status = viewModel.captureStatus, status.installed && !status.matchesBundled {
+                Label("Another helper is installed. Review it in Settings before using this command.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            }
+            if let launcher = CaptureScriptInstaller.launcherURL {
+                let quoted = launcher.path.replacingOccurrences(of: "'", with: "'\\''")
+                let command = "/bin/zsh -f '\(quoted)' ./gradlew build"
+                Text(command).font(.body.monospaced()).textSelection(.enabled).padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                Button("Copy command") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(command, forType: .string)
+                }
+            } else {
+                Text("Bundled helper missing. Reinstall GradleLens or use HTML profiles.").foregroundStyle(.orange)
+            }
+            Text("The launcher measures client elapsed time and exit status. The helper saves task timing, results, reason categories, Gradle and JVM settings, and available Git refs in .gradle/gradlelens/runs. It does not copy terminal output. Tested with Gradle 9.7.0, 9.7.1 and 9.8.2.")
+            Text("Open the project or return to GradleLens to import the results. Without the helper, ./gradlew --profile build provides a limited timing report.")
+            if let last = viewModel.builds.first(where: { ($0.context.schema ?? 0) >= 2 }) {
+                Label("Last capture · \(last.startedAt.formatted())", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+            }
             HStack {
-                Button("Not now") {
+                Button("Open project…") {
                     viewModel.dismissCaptureOnboarding()
+                    Task { await viewModel.chooseProject() }
                 }
                 Spacer()
-                Button("Turn on") {
-                    viewModel.setRicherCaptureEnabled(true)
-                }
-                .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
+                Button("Done") { viewModel.dismissCaptureOnboarding() }.keyboardShortcut(.defaultAction)
             }
         }
-        .padding(24)
-        .frame(width: 460)
+        .fixedSize(horizontal: false, vertical: true).padding(24).frame(width: 540)
     }
 }
 
 struct CaptureSettingsView: View {
     @Bindable var viewModel: AppViewModel
+    @State private var pending: AppViewModel.HelperAction?
 
     var body: some View {
         Form {
-            Section {
-                Toggle(
-                    "Richer Gradle capture",
-                    isOn: Binding(
-                        get: { viewModel.isRicherCaptureEnabled },
-                        set: { viewModel.setRicherCaptureEnabled($0) }
-                    )
-                )
-                Text("When on, a helper in ~/.gradle/init.d records extra pass/fail and timing on disk during your Gradle builds. GradleLens works without this. Nothing is uploaded.")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let status = viewModel.captureStatus, status.installed {
-                    LabeledContent("Helper") {
-                        Text(PathFormat.abbreviatingHome(status.path))
-                            .lineLimit(2)
-                            .truncationMode(.middle)
-                    }
-                    if !status.matchesBundled {
-                        Button("Update helper to this app version") {
-                            viewModel.setRicherCaptureEnabled(true)
+            Section("Automatic task capture") {
+                Text("The helper loads in every build using this Gradle home, including IDE builds. Automatic reports are saved only for checked projects. Incompatible Gradle versions may fail. Test one run first.")
+                Text("Saves task spans, results, reasons, Git refs and build settings in .gradle/gradlelens/runs. Use the launcher for final exit and client time.")
+                Text("\(viewModel.projects.count) included · Change the list in Manage projects.").font(.callout.bold())
+                if viewModel.reviewMode {
+                    Text("Helper changes are disabled in review mode. Relaunch normally to manage capture.")
+                } else if let status = viewModel.captureStatus {
+                    Text(status.path).font(.caption.monospaced()).textSelection(.enabled)
+                    if status.matchesBundled || status.legacy {
+                        if status.legacy {
+                            Text("An earlier GradleLens helper is installed. Update it before recording new builds.")
+                                .foregroundStyle(.orange)
+                        } else {
+                            Label("Installed helper matches this app", systemImage: "checkmark.circle")
                         }
+                        HStack {
+                            Button(status.legacy ? "Update helper…" : "Reinstall helper…") {
+                                pending = status.legacy ? .update : .reinstall
+                            }
+                            Button("Move helper to Trash…") { pending = .remove }
+                        }
+                    } else if status.installed {
+                        Text("Unrecognized helper. Review it manually before using this version.").foregroundStyle(.orange)
+                        Button("Reveal in Finder") { WorkspaceOpener.reveal(URL(filePath: status.path)) }
+                    } else {
+                        Button("Install for this Gradle home…") { pending = .install }
                     }
                 }
             }
         }
+        .confirmationDialog("Apply this change to every project in this Gradle home?",
+                            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+                            titleVisibility: .visible, presenting: pending) { action in
+            Button(action.rawValue, role: action == .remove ? .destructive : nil) {
+                viewModel.manageHelper(action)
+            }
+        } message: { action in
+            if action == .update || action == .reinstall {
+                Text("This replaces the recognized helper with the copy bundled in this app. Existing reports and history stay in place.")
+            } else {
+                Text("This affects future Gradle invocations. Existing reports and history stay in place.")
+            }
+        }
         .formStyle(.grouped)
-        .frame(minWidth: 420, minHeight: 180)
         .onAppear { viewModel.refreshCaptureStatus() }
-        .padding()
+        .frame(width: 540, height: 420)
     }
 }

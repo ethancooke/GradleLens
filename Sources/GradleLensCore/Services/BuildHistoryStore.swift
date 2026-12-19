@@ -19,9 +19,18 @@ public actor BuildHistoryStore {
         guard sqlite3_open_v2(path, &handle, flags, nil) == SQLITE_OK, let handle else {
             throw GradleLensError.database("Unable to open SQLite database at \(path)")
         }
-        try Self.exec(handle, "PRAGMA foreign_keys = ON;")
-        try Self.exec(handle, "PRAGMA journal_mode = WAL;")
-        try Self.migrate(handle)
+        do {
+            sqlite3_busy_timeout(handle, 3000)
+            try Self.exec(handle, "PRAGMA foreign_keys = ON;")
+            try Self.exec(handle, "PRAGMA journal_mode = WAL;")
+            try Self.exec(handle, "BEGIN IMMEDIATE")
+            try Self.migrate(handle)
+            try Self.exec(handle, "COMMIT")
+        } catch {
+            try? Self.exec(handle, "ROLLBACK")
+            sqlite3_close(handle)
+            throw error
+        }
         connection = Connection(handle: handle)
     }
 
@@ -34,6 +43,34 @@ public actor BuildHistoryStore {
     }
 
     private var db: OpaquePointer? { connection.handle }
+
+    public func projectRules() throws -> ProjectRules {
+        let statement = try prepare("SELECT rules FROM project_monitoring WHERE id = 1")
+        defer { sqlite3_finalize(statement) }
+        let result = sqlite3_step(statement)
+        if result == SQLITE_DONE { return ProjectRules() }
+        guard result == SQLITE_ROW, let value = columnText(statement, 0) else {
+            throw GradleLensError.database("Unable to load project choices.")
+        }
+        return try JSONDecoder().decode(ProjectRules.self, from: Data(value.utf8))
+    }
+
+    public func updateProjects(_ additions: [GradleProject], rules: ProjectRules, forgetting id: String? = nil) throws {
+        let value = try JSONEncoder().encode(rules)
+        try Self.exec(db, "BEGIN IMMEDIATE")
+        do {
+            for project in additions { try upsertProject(project) }
+            if let id { try removeProject(id: id) }
+            let statement = try prepare("INSERT OR REPLACE INTO project_monitoring (id, rules) VALUES (1, ?)")
+            defer { sqlite3_finalize(statement) }
+            bind(statement, 1, String(decoding: value, as: UTF8.self))
+            try stepDone(statement)
+            try Self.exec(db, "COMMIT")
+        } catch {
+            try? Self.exec(db, "ROLLBACK")
+            throw error
+        }
+    }
 
     public func allProjects() throws -> [GradleProject] {
         let sql = """
@@ -95,10 +132,12 @@ public actor BuildHistoryStore {
 
     public func upsertBuild(_ build: BuildRecord) throws {
         if let scanPath = build.scanPath, let existing = try record(scanPath: scanPath) {
+            guard existing.projectID == build.projectID else { throw GradleLensError.database("Evidence already belongs to another project.") }
             try replace(existingID: existing.id, with: build)
             return
         }
         if let profilePath = build.profilePath, let existing = try record(profilePath: profilePath) {
+            guard existing.projectID == build.projectID else { throw GradleLensError.database("Evidence already belongs to another project.") }
             try replace(existingID: existing.id, with: build)
             return
         }
@@ -130,7 +169,7 @@ public actor BuildHistoryStore {
     public func build(id: UUID) throws -> BuildRecord? {
         let sql = """
             SELECT id, project_id, started_at, duration_seconds, outcome, requested_tasks,
-                   gradle_version, profile_path, scan_path, git_branch, git_commit, imported_at
+                   gradle_version, profile_path, scan_path, git_branch, git_commit, imported_at, context
             FROM builds WHERE id = ? LIMIT 1;
             """
         let statement = try prepare(sql)
@@ -143,7 +182,7 @@ public actor BuildHistoryStore {
     public func builds(forProjectID projectID: String, matching query: BuildQuery = BuildQuery()) throws -> [BuildRecord] {
         var sql = """
             SELECT id, project_id, started_at, duration_seconds, outcome, requested_tasks,
-                   gradle_version, profile_path, scan_path, git_branch, git_commit, imported_at
+                   gradle_version, profile_path, scan_path, git_branch, git_commit, imported_at, context
             FROM builds
             WHERE project_id = ?
             """
@@ -182,12 +221,106 @@ public actor BuildHistoryStore {
         return records
     }
 
+    func unchanged(path: String, project: String, stamp: String) throws -> Bool {
+        let statement = try prepare("""
+            SELECT 1 FROM builds b JOIN snapshots s ON b.id = s.build_id
+            WHERE (b.scan_path = ? OR (b.profile_path = ? AND b.scan_path IS NULL))
+              AND b.project_id = ? AND s.stamp = ?;
+            """)
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, path)
+        bind(statement, 2, path)
+        bind(statement, 3, project)
+        bind(statement, 4, stamp)
+        return sqlite3_step(statement) == SQLITE_ROW
+    }
+
+    func save(_ detail: BuildDetail, stamp: String) throws {
+        let row = detail.record
+        let payload = try JSONEncoder().encode(detail.report)
+        try Self.exec(db, "BEGIN IMMEDIATE")
+        do {
+            var existing: BuildRecord?
+            if let path = row.scanPath { existing = try record(scanPath: path) }
+            if let path = row.profilePath {
+                existing = try record(profilePath: path)
+                if let existing, existing.projectID != row.projectID {
+                    throw GradleLensError.database("Evidence already belongs to another project.")
+                }
+                if let existing, existing.scanPath != nil {
+                    let split = try prepare("UPDATE builds SET profile_path = NULL WHERE id = ?")
+                    defer { sqlite3_finalize(split) }
+                    bind(split, 1, existing.id.uuidString)
+                    try stepDone(split)
+                }
+                existing = try record(profilePath: path)
+            }
+            if let existing, (row.context.schema ?? 0) >= 2, existing.id != row.id {
+                throw GradleLensError.io("Capture path reused with a different run ID.")
+            }
+            try upsertBuild(row)
+            let statement = try prepare("INSERT OR REPLACE INTO snapshots (build_id, stamp, report) VALUES (?, ?, ?)")
+            defer { sqlite3_finalize(statement) }
+            bind(statement, 1, (existing?.id ?? row.id).uuidString)
+            bind(statement, 2, stamp)
+            bind(statement, 3, String(decoding: payload, as: UTF8.self))
+            try stepDone(statement)
+            try Self.exec(db, "COMMIT")
+        } catch {
+            try? Self.exec(db, "ROLLBACK")
+            throw error
+        }
+    }
+
+    public func detail(for record: BuildRecord) throws -> BuildDetail {
+        let statement = try prepare("SELECT report FROM snapshots WHERE build_id = ?")
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, record.id.uuidString)
+        guard sqlite3_step(statement) == SQLITE_ROW, let json = columnText(statement, 0) else {
+            return BuildDetail(record: record, report: nil)
+        }
+        let report = try JSONDecoder().decode(ProfileReport.self, from: Data(json.utf8))
+        return BuildDetail(record: record, report: report)
+    }
+
+    public func taskHistory(_ path: String, run: BuildRecord) throws -> [TaskSample] {
+        let statement = try prepare("""
+            SELECT b.id, b.started_at, json_extract(t.value, '$.duration'), json_extract(t.value, '$.result')
+            FROM builds b JOIN snapshots s ON b.id = s.build_id, json_each(s.report, '$.tasks') t
+            WHERE b.project_id = ? AND b.requested_tasks = ? AND json_extract(t.value, '$.path') = ?
+            ORDER BY b.started_at DESC LIMIT 20
+            """)
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, run.projectID)
+        bind(statement, 2, String(decoding: try JSONEncoder().encode(run.requestedTasks), as: UTF8.self))
+        bind(statement, 3, path)
+        var samples: [TaskSample] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let id = UUID(uuidString: columnText(statement, 0) ?? ""),
+                  let result = TaskResult(rawValue: columnText(statement, 3) ?? "") else { continue }
+            samples.append(TaskSample(id: id, date: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
+                                      duration: sqlite3_column_double(statement, 2), result: result))
+        }
+        return samples
+    }
+
     // MARK: - Private
 
     private static func migrate(_ db: OpaquePointer?) throws {
+        var version: OpaquePointer?
+        defer { sqlite3_finalize(version) }
+        guard sqlite3_prepare_v2(db, "PRAGMA user_version", -1, &version, nil) == SQLITE_OK,
+              sqlite3_step(version) == SQLITE_ROW, sqlite3_column_int(version, 0) <= 2 else {
+            throw GradleLensError.database("Unsupported history version. Open it with a newer GradleLens.")
+        }
+        sqlite3_reset(version)
         try exec(
             db,
             """
+            CREATE TABLE IF NOT EXISTS project_monitoring (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                rules TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS projects (
                 path TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -214,13 +347,22 @@ public actor BuildHistoryStore {
             """
         )
         try addColumnIfNeeded(db, table: "builds", column: "scan_path", definition: "TEXT")
+        try addColumnIfNeeded(db, table: "builds", column: "context", definition: "TEXT")
+        try exec(db, """
+            UPDATE builds SET outcome = 'unknown' WHERE context IS NULL AND outcome = 'succeeded';
+            CREATE TABLE IF NOT EXISTS snapshots (
+                build_id TEXT PRIMARY KEY REFERENCES builds(id) ON DELETE CASCADE,
+                stamp TEXT NOT NULL, report TEXT NOT NULL
+            );
+            PRAGMA user_version = 2;
+            """)
         try exec(db, "CREATE UNIQUE INDEX IF NOT EXISTS builds_scan_path ON builds(scan_path) WHERE scan_path IS NOT NULL;")
     }
 
     private func firstBuild(where clause: String, path: String) throws -> BuildRecord? {
         let sql = """
             SELECT id, project_id, started_at, duration_seconds, outcome, requested_tasks,
-                   gradle_version, profile_path, scan_path, git_branch, git_commit, imported_at
+                   gradle_version, profile_path, scan_path, git_branch, git_commit, imported_at, context
             FROM builds WHERE \(clause) LIMIT 1;
             """
         let statement = try prepare(sql)
@@ -234,12 +376,13 @@ public actor BuildHistoryStore {
         let sql = """
             INSERT INTO builds (
                 id, project_id, started_at, duration_seconds, outcome, requested_tasks,
-                gradle_version, profile_path, scan_path, git_branch, git_commit, imported_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                gradle_version, profile_path, scan_path, git_branch, git_commit, imported_at, context
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
         let statement = try prepare(sql)
         defer { sqlite3_finalize(statement) }
         bindBuild(statement, build, id: build.id)
+        bind(statement, 13, String(decoding: try JSONEncoder().encode(build.context), as: UTF8.self))
         try stepDone(statement)
     }
 
@@ -248,7 +391,7 @@ public actor BuildHistoryStore {
             UPDATE builds SET
                 project_id = ?, started_at = ?, duration_seconds = ?, outcome = ?,
                 requested_tasks = ?, gradle_version = ?, profile_path = ?, scan_path = ?,
-                git_branch = ?, git_commit = ?, imported_at = ?
+                git_branch = ?, git_commit = ?, imported_at = ?, context = ?
             WHERE id = ?;
             """
         let statement = try prepare(sql)
@@ -265,7 +408,8 @@ public actor BuildHistoryStore {
         bindOptional(statement, 9, build.gitBranch)
         bindOptional(statement, 10, build.gitCommit)
         bind(statement, 11, build.importedAt.timeIntervalSince1970)
-        bind(statement, 12, existingID.uuidString)
+        bind(statement, 12, String(decoding: try JSONEncoder().encode(build.context), as: UTF8.self))
+        bind(statement, 13, existingID.uuidString)
         try stepDone(statement)
     }
 
@@ -341,7 +485,9 @@ public actor BuildHistoryStore {
             scanPath: columnText(statement, 8),
             gitBranch: columnText(statement, 9),
             gitCommit: columnText(statement, 10),
-            importedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 11))
+            importedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 11)),
+            context: try columnText(statement, 12).map { try JSONDecoder().decode(RunContext.self, from: Data($0.utf8)) }
+                ?? RunContext(basis: .legacy)
         )
     }
 

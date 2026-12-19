@@ -20,11 +20,11 @@ struct ProfileReportParserTests {
         #expect(report.projectTotals.count == 1)
         #expect(report.tasks.count == 5)
         #expect(report.tasks[0].path == ":app:compileKotlin")
-        #expect(report.tasks[0].result == .executed)
+        #expect(report.tasks[0].result == .unknown)
         #expect(report.tasks[1].result == .fromCache)
         #expect(report.tasks[2].result == .upToDate)
         #expect(report.tasks[4].result == .skipped)
-        #expect(report.outcome == .succeeded)
+        #expect(report.outcome == .unknown)
 
         let calendar = Calendar.current
         let components = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: report.startedAt)
@@ -54,7 +54,7 @@ struct ProfileReportParserTests {
             <tr><td>:app:test</td><td>1.000s</td><td>FAILED</td></tr>
             </table>
             """
-        let report = try ProfileReportParser().parse(html: html, sourcePath: "/tmp/profile.html")
+        let report = try ProfileReportParser().parse(html: html, sourcePath: "/tmp/profile-2025-01-01-00-00-00.html")
         #expect(report.outcome == .failed)
         #expect(report.tasks.first?.result == .failed)
     }

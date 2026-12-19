@@ -51,6 +51,10 @@ matching entitlement from a baked-in table. **Do not hand-edit the plists** (the
 against the codesign no-comments footgun). Then disclose it in [`PRIVACY.md`](../PRIVACY.md) if it
 touches user data or the network.
 
+### Change capture or history
+
+Run `Scripts/test-capture.sh` against an installed Gradle and JDK 21. The [review checklist](REVIEW_CHECKLIST.md) describes the scenarios, where to find the raw logs and how to replay the generated evidence. CI provisions toolchains with [setup-gradle](https://github.com/actions/gradle-build-tools-actions/blob/main/docs/setup-gradle.md). Fixture builds run offline. Keep schema changes versioned, bump the index stamp when normalization changes, and add migration coverage for saved evidence without a source file.
+
 ### Add tests
 Mirror the target under `Tests/`. Use Swift Testing (`@Test`, `#expect`, `@Suite`). For
 `@MainActor` types, mark the suite/test `@MainActor`.

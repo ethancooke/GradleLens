@@ -121,3 +121,7 @@ For **local release builds**, the version defaults to `CFBundleShortVersionStrin
    and add any sandbox-compatible entitlements your app needs.
 2. Use an Xcode-generated archive / App Store signing instead of `release.sh`'s Developer ID +
    notarization path (the App Store signs for you; notarization is not used).
+
+## Capture helper upgrades
+
+When shipping a changed helper, add its digest from `shasum -a 256 Sources/GradleLensCore/Resources/gradlelens.init.gradle.kts` to `CaptureScriptInstaller.releasedDigests`. Keep prior release digests. Confirm Settings offers Update for the previous release, Reinstall for this build and manual review for modified files.

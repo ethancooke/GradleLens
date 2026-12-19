@@ -43,7 +43,8 @@ let package = Package(
             name: "GradleLensCore",
             dependencies: [],
             resources: [
-                .copy("Resources/gradlelens.init.gradle.kts")
+                .copy("Resources/gradlelens.init.gradle.kts"),
+                .copy("Resources/gradlelens-run.zsh")
             ],
             swiftSettings: librarySwiftSettings,
             linkerSettings: [

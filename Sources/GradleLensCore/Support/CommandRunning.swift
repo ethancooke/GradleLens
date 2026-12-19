@@ -33,7 +33,7 @@ public struct SystemCommandRunner: CommandRunning {
         environment: [String: String]
     ) async throws -> CommandResult {
         try await Task.detached(priority: .userInitiated) {
-            try Self.runSync(
+            try await Self.execute(
                 executable: executable,
                 arguments: arguments,
                 currentDirectory: currentDirectory,
@@ -42,12 +42,12 @@ public struct SystemCommandRunner: CommandRunning {
         }.value
     }
 
-    private static func runSync(
+    private static func execute(
         executable: String,
         arguments: [String],
         currentDirectory: URL?,
         environment: [String: String]
-    ) throws -> CommandResult {
+    ) async throws -> CommandResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
@@ -67,14 +67,30 @@ public struct SystemCommandRunner: CommandRunning {
         process.standardInput = FileHandle.nullDevice
 
         try process.run()
+        let output = Task.detached { try Self.drain(stdout.fileHandleForReading) }
+        let errors = Task.detached { try Self.drain(stderr.fileHandleForReading) }
+        let timeout = Task.detached {
+            try await Task.sleep(for: .seconds(8))
+            if process.isRunning { process.terminate() }
+        }
+        defer { timeout.cancel() }
         process.waitUntilExit()
-
-        let outData = stdout.fileHandleForReading.readDataToEndOfFile()
-        let errData = stderr.fileHandleForReading.readDataToEndOfFile()
+        let outData = try await output.value
+        let errData = try await errors.value
         return CommandResult(
             exitCode: process.terminationStatus,
             stdout: String(decoding: outData, as: UTF8.self),
             stderr: String(decoding: errData, as: UTF8.self)
         )
+    }
+
+    private static func drain(_ file: FileHandle) throws -> Data {
+        let limit = 4 * 1024 * 1024
+        var data = Data()
+        while let chunk = try file.read(upToCount: 64 * 1024), !chunk.isEmpty {
+            if data.count <= limit { data.append(chunk) }
+        }
+        guard data.count <= limit else { throw GradleLensError.io("Git output exceeded 4 MB.") }
+        return data
     }
 }

@@ -3,163 +3,253 @@ import SwiftUI
 
 struct BuildDetailView: View {
     @Bindable var viewModel: AppViewModel
+    @State private var inspected: ProfileTask?
+    @State private var result: TaskResult?
+    @State private var supplement: SupportingEvidence?
+    @State private var showSupplement = false
 
     var body: some View {
         Group {
             if let detail = viewModel.selectedDetail {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        header(detail)
-                        if let report = detail.report {
-                            phaseSection(report)
-                            timelineSection(report)
-                            taskSection(report)
-                        } else {
-                            ContentUnavailableView(
-                                "Profile report unavailable",
-                                systemImage: "doc.questionmark",
-                                description: Text("The HTML file may have been cleaned. The stored metadata is still shown above.")
-                            )
+                    LazyVStack(alignment: .leading, spacing: 18) {
+                        if viewModel.returningToTrend {
+                            Button("Back to Trends") { viewModel.showTrends() }.buttonStyle(.link)
                         }
-                    }
-                    .padding(20)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                        header(detail.record)
+                        evidence(detail.record)
+                        if let change = viewModel.recentChange, change.canCompareDuration, change.hasTaskEvidence {
+                            highlights(change)
+                        }
+                        if let report = detail.report {
+                            if !report.tasks.isEmpty {
+                                summary(report)
+                                RunPanel { TimelineView(tasks: report.tasks) { inspected = $0 } }
+                                taskList(report)
+                            }
+                            if !report.summary.phases.isEmpty {
+                                RunPanel {
+                                    Text("Profile measurements").font(.headline)
+                                    PhaseBreakdownView(summary: report.summary)
+                                    breakdown("Configuration", report.configuration)
+                                    breakdown("Dependency resolution", report.dependencyResolution)
+                                    breakdown("Artifact transforms", report.artifactTransforms)
+                                }
+                            }
+                        } else {
+                            Text("Only summary metadata remains. Task and phase comparisons are unavailable.")
+                        }
+                        sources(detail.record)
+                    }.padding(24)
                 }
+                .sheet(isPresented: $showSupplement, onDismiss: { supplement = nil }) {
+                    if let supplement { SupportingEvidenceView(evidence: supplement) }
+                }
+                .sheet(item: $inspected) { task in
+                    TaskInspector(viewModel: viewModel, task: task, record: detail.record)
+                }
+            } else if viewModel.isIndexing || viewModel.isLoading {
+                ProgressView("Reading local evidence…")
+            } else if viewModel.selectedProject == nil {
+                EmptyStateView(systemImage: "folder", title: "Open a Gradle project",
+                               message: "Find recent IDE projects, watch a folder or choose a Gradle root.",
+                               actionTitle: "Manage projects…") { viewModel.showProjectManager = true }
+            } else if viewModel.builds.isEmpty {
+                EmptyStateView(systemImage: "terminal", title: "Capture your first run",
+                               message: "GradleLens reads recorded task events and existing HTML profiles. Ordinary builds may leave neither.",
+                               actionTitle: "Show capture instructions") { viewModel.showCaptureOnboarding = true }
             } else {
-                EmptyStateView(
-                    systemImage: "timeline.selection",
-                    title: "No build selected",
-                    message: "Choose a local build to inspect its profile timeline and tasks."
-                )
+                EmptyStateView(systemImage: "clock", title: "Select a run", message: "Choose a run to inspect its evidence.")
             }
-        }
-        .navigationTitle("Build")
+        }.navigationTitle(viewModel.selectedProject?.name ?? "GradleLens")
     }
 
-    private func header(_ detail: BuildDetail) -> some View {
+    private func header(_ row: BuildRecord) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(DurationFormat.display(detail.record.duration))
-                    .font(.system(size: 34, weight: .semibold, design: .rounded))
-                StatusBadge(outcome: detail.record.outcome)
+            HStack {
+                StatusBadge(outcome: row.outcome)
+                Text(row.startedAt.runTimestamp).foregroundStyle(.secondary)
                 Spacer()
-                if let url = detail.record.scanURL ?? detail.record.profileURL {
-                    Button(detail.record.scanURL == nil ? "Open Report" : "Open Scan") {
-                        WorkspaceOpener.open(url)
+                Menu {
+                    Button("Pin as baseline A") {
+                        viewModel.clearComparison()
+                        Task { await viewModel.markForCompare(row.id) }
                     }
-                    Button("Reveal") { WorkspaceOpener.reveal(url) }
-                }
+                    Button("Trends for this command") { viewModel.showTrends() }
+                } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
             }
-            Text(detail.record.requestedTasksLabel)
-                .font(.title3)
-            HStack(spacing: 16) {
-                labeled("Started", detail.record.startedAt.formatted(date: .abbreviated, time: .standard))
-                if let version = detail.record.gradleVersion {
-                    labeled("Gradle", version)
-                }
-                if let report = detail.report {
-                    labeled("Tasks", "\(report.tasks.count)")
-                }
-                if detail.scan != nil {
-                    labeled("Capture", "Local scan")
-                }
+            Text(row.commandKey).font(.title.weight(.semibold)).textSelection(.enabled)
+            HStack(alignment: .firstTextBaseline) {
+                Text(row.durationLabel).font(.system(size: 32, weight: .semibold, design: .rounded)).fixedSize()
+                Text(row.context.basis.rawValue).foregroundStyle(.secondary)
             }
-            .font(.callout)
-            .foregroundStyle(.secondary)
-        }
-    }
-
-    private func phaseSection(_ report: ProfileReport) -> some View {
-        GroupBox("Phases") {
-            PhaseBreakdownView(summary: report.summary)
-                .padding(.vertical, 4)
-        }
-    }
-
-    private func timelineSection(_ report: ProfileReport) -> some View {
-        GroupBox("Slowest tasks") {
-            if report.tasks.isEmpty {
-                Text("No task rows in this profile report.")
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 8)
+            if let previous = viewModel.recentChange?.baseline {
+                let delta = row.duration - previous.duration
+                let title = row.eligible ? "Compare with previous match" : "Compare with last success"
+                Button(title) { Task { await viewModel.compareWithPrevious() } }
+                    .buttonStyle(.borderedProminent)
+                if row.eligible {
+                    Text("\(DurationFormat.signed(delta)) vs \(previous.startedAt.runTimestamp) · same command and recorded settings")
+                        .foregroundStyle(.secondary)
+                }
             } else {
-                TimelineView(tasks: report.tasks)
-                    .padding(.vertical, 4)
+                Text("No earlier matching success. Pin a run as A to compare manually.")
+                    .foregroundStyle(.secondary)
             }
         }
     }
 
-    private func taskSection(_ report: ProfileReport) -> some View {
-        let filtered = filteredTasks(report.tasks)
-        return GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    TextField("Filter tasks", text: $viewModel.taskSearch)
-                        .textFieldStyle(.roundedBorder)
-                    resultSummary(report)
+    @ViewBuilder private func highlights(_ change: BuildComparison) -> some View {
+        let changed = change.sharedTaskDeltas.filter { $0.baselineResult != $0.candidateResult }
+        let count = changed.count + change.appeared.count + change.disappeared.count
+        if count > 0 {
+            RunPanel {
+                Label("What changed since the previous match", systemImage: "arrow.left.arrow.right").font(.headline)
+                ForEach(changed.prefix(3)) { task in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(task.path).font(.body.monospaced()).textSelection(.enabled)
+                        Text("\(task.baselineResult?.displayName ?? "—") → \(task.candidateResult?.displayName ?? "—")  ·  \(DurationFormat.signed(task.durationDelta ?? 0))")
+                        if let reason = task.reasons.first { Text(reason).foregroundStyle(.secondary) }
+                    }
                 }
-                Table(filtered) {
-                    TableColumn("Task") { task in
-                        Text(task.path)
-                            .font(.system(.body, design: .monospaced))
-                            .lineLimit(1)
-                    }
-                    .width(min: 220)
-                    TableColumn("Duration") { task in
-                        Text(DurationFormat.display(task.duration))
-                            .font(.body.monospacedDigit())
-                    }
-                    .width(min: 80, ideal: 90)
-                    TableColumn("Result") { task in
-                        TaskResultBadge(result: task.result)
-                    }
-                    .width(min: 110, ideal: 130)
+                if count > 3 || !change.appeared.isEmpty || !change.disappeared.isEmpty {
+                    Text("\(changed.count) changed state · \(change.appeared.count) new · \(change.disappeared.count) no longer observed")
                 }
-                .frame(minHeight: 260)
             }
-        } label: {
-            Text("Tasks (\(filtered.count))")
         }
     }
 
-    private func filteredTasks(_ tasks: [ProfileTask]) -> [ProfileTask] {
-        let query = viewModel.taskSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = tasks.sorted { $0.duration > $1.duration }
-        guard !query.isEmpty else { return base }
-        return base.filter {
-            $0.path.localizedCaseInsensitiveContains(query)
-                || $0.result.displayName.localizedCaseInsensitiveContains(query)
-                || $0.rawResult.localizedCaseInsensitiveContains(query)
+    @ViewBuilder private func evidence(_ row: BuildRecord) -> some View {
+        let context = row.context
+        if row.outcome == .failed {
+            RunPanel {
+                Label(failureTitle(row), systemImage: "exclamationmark.octagon.fill")
+                    .font(.headline).foregroundStyle(.red)
+                ForEach(context.failedTasks, id: \.self) { path in
+                    Button(path) { viewModel.taskSearch = path; inspected = viewModel.selectedDetail?.report?.tasks.first { $0.path == path } }
+                        .buttonStyle(.link).font(.body.monospaced())
+                }
+                if let failure = context.failure { Text(failure).textSelection(.enabled) }
+                Text("Review the original build output for the error message. GradleLens omits raw logs and exception text.")
+                    .foregroundStyle(.secondary)
+                supplementButton
+            }
+        }
+        if row.outcome == .unknown || context.basis == .legacy || context.partial || context.schema == 2 {
+            RunPanel {
+                Label("Evidence limits", systemImage: "info.circle").font(.headline)
+                if context.partial { Text("Incomplete or conflicting evidence. Automatic comparisons are disabled.") }
+                if context.basis == .legacy { Text("Legacy capture can include stale timing. Excluded from performance baselines.") }
+                if row.outcome == .unknown { Text("No reliable final result was recorded. A blank profile result cannot establish success.") }
+                if context.schema == 2 { Text("Outcome describes Gradle work. Client exit and end-to-end elapsed time are unavailable.") }
+            }
         }
     }
 
-    private func resultSummary(_ report: ProfileReport) -> some View {
+    private var supplementButton: some View {
+        Button("Inspect log or JUnit XML…") {
+            let panel = NSOpenPanel()
+            panel.message = "Read one local log or XML file (up to 4 MB). Task or test names may appear on screen. Nothing is saved."
+            panel.begin { response in
+                guard response == .OK, let url = panel.url else { return }
+                Task {
+                    do {
+                        supplement = try await SupportingEvidenceReader().read(url)
+                        showSupplement = true
+                    } catch { viewModel.errorMessage = error.localizedDescription }
+                }
+            }
+        }
+    }
+
+    private func failureTitle(_ row: BuildRecord) -> String {
+        if !row.context.failedTasks.isEmpty { return "Task failure" }
+        if row.context.scriptFailed == true { return "Build script failed" }
+        if row.context.failure == "TaskSelectionException" { return "Gradle could not select a task" }
+        if row.context.workOutcome == .succeeded { return "Client failed after Gradle work completed" }
+        return "Build failed without a recorded failing task"
+    }
+
+    private func summary(_ report: ProfileReport) -> some View {
         let counts = report.taskCountsByResult
-        return HStack(spacing: 8) {
-            summaryChip(TaskResult.executed, counts)
-            summaryChip(TaskResult.fromCache, counts)
-            summaryChip(TaskResult.upToDate, counts)
-            summaryChip(TaskResult.failed, counts)
+        return RunPanel {
+            Text("Task outcomes · \(report.tasks.count)").font(.headline)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 94))], alignment: .leading, spacing: 12) {
+                ForEach(TaskResult.allCases.filter { counts[$0] != nil }) { type in
+                    RunMetric(type.displayName, "\(counts[type, default: 0])")
+                }
+            }
         }
-        .font(.caption)
     }
 
-    private func summaryChip(_ result: TaskResult, _ counts: [TaskResult: Int]) -> some View {
-        let count = counts[result] ?? 0
-        return HStack(spacing: 4) {
-            Circle().fill(result.barColor).frame(width: 7, height: 7)
-            Text("\(count)")
-                .foregroundStyle(.secondary)
+    private func taskList(_ report: ProfileReport) -> some View {
+        let query = viewModel.taskSearch
+        let rows = report.tasksByDuration.filter {
+            (result == nil || $0.result == result) && (query.isEmpty || $0.path.localizedCaseInsensitiveContains(query)
+                || $0.reasons.joined().localizedCaseInsensitiveContains(query))
         }
-        .help("\(result.displayName): \(count)")
-        .accessibilityLabel("\(result.displayName), \(count)")
+        return RunPanel {
+            Text("Tasks · \(rows.count)").font(.headline)
+            HStack {
+                TextField("Filter by task or reason", text: $viewModel.taskSearch).textFieldStyle(.roundedBorder)
+                Picker("Result", selection: $result) {
+                    Text("All outcomes").tag(TaskResult?.none)
+                    ForEach(TaskResult.allCases) { type in Text(type.displayName).tag(Optional(type)) }
+                }.labelsHidden().fixedSize()
+            }
+            LazyVStack(spacing: 10) {
+                ForEach(rows) { task in
+                    Button { inspected = task } label: {
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(task.path).font(.body.monospaced()).lineLimit(1).truncationMode(.middle)
+                                if let reason = task.reasons.first { Text(reason).font(.caption).foregroundStyle(.secondary) }
+                            }
+                            Spacer()
+                            Text(DurationFormat.display(task.duration)).monospacedDigit().fixedSize()
+                            TaskResultBadge(result: task.result).fixedSize()
+                            Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).help(task.path)
+                }
+            }
+        }
     }
 
-    private func labeled(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title.uppercased())
-                .font(.caption2.weight(.semibold))
-            Text(value)
+    private func sources(_ row: BuildRecord) -> some View {
+        RunPanel {
+            Text("Run evidence").font(.headline)
+            if row.outcome != .failed { supplementButton }
+            if let schema = row.context.schema, schema >= 2 {
+                LabeledContent("Run ID", value: row.id.uuidString.lowercased()).font(.caption.monospaced())
+            }
+            LabeledContent("Gradle", value: row.gradleVersion ?? "Unknown")
+            if let jdk = row.context.jdk { LabeledContent("JDK", value: jdk) }
+            if let workers = row.context.workers { LabeledContent("Worker limit", value: String(workers)) }
+            if let exit = row.context.exitCode { LabeledContent("Client exit code", value: String(exit)) }
+            if !row.context.directory.isEmpty { LabeledContent("Working directory", value: row.context.directory) }
+            if let branch = row.gitBranch { LabeledContent("Branch at capture", value: branch) }
+            if let commit = row.gitCommit { LabeledContent("Commit", value: String(commit.prefix(12))) }
+            if !row.context.flags.isEmpty { LabeledContent("Recorded options", value: row.context.flags.joined(separator: ", ")) }
+            if let schema = row.context.schema, schema >= 2 {
+                Text("Only recorded options are compared. Project properties, implicit defaults, machine load and daemon warmth may differ. Configuration cache indicates activation, not a verified hit.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let file = row.scanURL ?? row.profileURL {
+                if FileManager.default.fileExists(atPath: file.path) {
+                    Button("Reveal source in Finder") { WorkspaceOpener.reveal(file) }
+                } else { Text("Source removed · showing stored evidence").foregroundStyle(.secondary) }
+            }
+        }.textSelection(.enabled)
+    }
+
+    @ViewBuilder private func breakdown(_ name: String, _ values: [NamedDuration]) -> some View {
+        if !values.isEmpty {
+            DisclosureGroup(name) {
+                ForEach(Array(values.enumerated()), id: \.offset) { _, item in
+                    LabeledContent(item.name, value: DurationFormat.display(item.duration))
+                }
+            }
         }
     }
 }

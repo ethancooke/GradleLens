@@ -26,7 +26,8 @@ public actor GitService {
 
         let branch = (try? await branchResult)?.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         let head = (try? await headResult)?.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        let status = (try? await statusResult)?.stdout ?? ""
+        let result = try? await statusResult
+        let status = result?.stdout ?? ""
         let dirtyLines = status.split(whereSeparator: \.isNewline).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         let commits = Self.parseLog((try? await logResult)?.stdout ?? "")
 
@@ -35,7 +36,7 @@ public actor GitService {
             branch: branch == "" ? nil : branch,
             headSHA: head == "" ? nil : head,
             isDirty: !dirtyLines.isEmpty,
-            dirtyFileCount: dirtyLines.count,
+            dirtyFileCount: result?.succeeded == true ? dirtyLines.count : -1,
             recentCommits: commits
         )
     }

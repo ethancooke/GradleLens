@@ -1,0 +1,35 @@
+if (providers.gradleProperty("brokenSettings").isPresent()) {
+    throw new GradleException("BuildLab configuration failure")
+}
+
+@CacheableTask
+abstract class RenderCatalog extends DefaultTask {
+    @Input abstract Property<String> getEdition()
+    @Input abstract Property<String> getSection()
+    @OutputFile abstract RegularFileProperty getOutput()
+
+    @TaskAction void render() {
+        Thread.sleep(section.get() == 'checkout' ? 450 : 300)
+        output.get().asFile.text = section.get() + " " + edition.get()
+    }
+}
+
+subprojects {
+    tasks.register('render', RenderCatalog) {
+        edition = providers.gradleProperty("edition").orElse("first")
+        section = project.name
+        output = layout.buildDirectory.file("generated/catalog.txt")
+    }
+}
+
+tasks.register("verifyShop") {
+    dependsOn(":catalog:render", ":checkout:render")
+    def reject = providers.gradleProperty("rejectOrder")
+    doLast {
+        if (reject.isPresent()) throw new GradleException("Order verification failed")
+    }
+}
+
+tasks.register("clean", Delete) {
+    delete layout.buildDirectory, project(":catalog").layout.buildDirectory, project(":checkout").layout.buildDirectory
+}

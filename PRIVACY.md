@@ -1,52 +1,27 @@
-# Privacy
+# Privacy and local storage
 
-**GradleLens collects nothing and uploads nothing.** It is a fully offline, local-only
-developer tool. It has no accounts, no telemetry, no analytics, no crash reporting,
-and it makes **no network connections**.
+GradleLens has no accounts, telemetry, analytics, crash upload or server. The native app reads local evidence. It does not launch Gradle. The app is distributed outside the App Store without App Sandbox. The local-only behavior is an application design choice, not an OS network restriction.
 
-## What the app reads (all on this Mac)
+## Files and commands
 
-- Gradle project files you open or that appear in Android Studio / IntelliJ recent-project
-  lists (`settings.gradle`, `settings.gradle.kts`, `build.gradle`, `build.gradle.kts`,
-  wrapper properties)
-- Existing `--profile` HTML reports under `build/reports/profile/`
-- Local Gradle build-cache metadata under `~/.gradle/caches/build-cache-1`
-  (or `$GRADLE_USER_HOME/caches/build-cache-1`)
-- Local git metadata for the selected project (`branch`, `HEAD`, dirty file count,
-  recent commit subjects) via `/usr/bin/git`. GradleLens never runs `fetch`, `pull`,
-  `push`, or any other network git command.
+- Opening a project reads Gradle scripts, wrapper properties and local reports. Manage projects previews the folders or Android Studio / IntelliJ recents you choose. Applying these sources enables periodic discovery while the app runs. You can stop each source and separately uncheck existing projects to pause them.
+- **Workspace now** reads metadata from the local Gradle build cache and invokes local Git for branch, commit, working-tree status and recent commit details. No fetch or push is requested.
+- **Inspect log or JUnit XML** reads the single file you choose into memory. The extracted summary may contain task and test names. The app discards this view when dismissed. It does not save the selected file or use it to change outcomes.
+- **Copy command** puts a command with the helper path on the system clipboard. **Reveal** opens Finder.
 
-## What the app stores
+## Capture is optional
 
-Build-history metadata is written to a SQLite database at:
+The separate terminal launcher runs your chosen executable and arguments. Your wrapper and build may download dependencies, contact services or run arbitrary code as usual. GradleLens adds no upload. Its helper runs inside Gradle. Installing through Manage projects or Settings affects the Gradle home shown there, normally `~/.gradle/init.d/gradlelens.init.gradle.kts`. Removing a recognized copy requires confirmation and moves it to Trash. The launcher usually supplies the helper for one invocation only.
 
-```
-~/Library/Application Support/GradleLens/history.sqlite
-```
+The installed helper reads the included project paths from `$GRADLE_USER_HOME/gradlelens/projects-v1.txt` at run completion. It only writes automatic reports for those exact roots. The init script still loads and observes tasks in other builds sharing that home. Other processes with access to that file can read the paths. Removing the helper in Settings clears the list. The terminal launcher explicitly requests a report for that invocation regardless of inclusion.
 
-That file stays on your Mac. Removing a project from the sidebar deletes only the
-index entry, not the project on disk.
+New records live in `<project>/.gradle/gradlelens/runs/`. They include run IDs, times, task names and paths, outcomes, categorized reasons, exclusions, selected options, working directory relative to the root, Gradle and JVM versions, failure class, and available Git branch and revision. The launcher adds client timestamps, exit code and selected explicit flags. It does not save raw terminal streams, arbitrary property values, stack traces or exception messages. Task, test, branch and project names can themselves be sensitive. Old JSON and HTML may contain more information. Keep generated folders out of version control and review files before sharing them.
 
-The last-selected project path is stored in `UserDefaults` on this Mac.
+## Retention
 
-If you turn on **richer capture** (first-launch prompt or Settings), GradleLens copies
-`gradlelens.init.gradle.kts` into `~/.gradle/init.d/`. That script only writes local JSON
-under each project’s `build/reports/gradlelens/` when you run Gradle yourself. Turning the
-setting off removes the file. You can also delete it by hand.
+- The normal index at `~/Library/Application Support/GradleLens/history.sqlite` stores discovery choices, watched folders, excluded paths, project and source paths, run summaries and normalized task and phase details. SQLite may create adjacent WAL and shared memory files. This is ordinary local storage with no application-level encryption or automatic expiry. OS backups and sync rules can apply.
+- **Forget project** removes that project’s indexed history and keeps an exclusion for its path to prevent automatic reimport. It does not erase source files, backups, Trash or free pages securely. To retire capture, disable the helper, forget the project and manage generated evidence in the project separately. Remaining source files can be reimported.
+- The last project path and onboarding preference use local defaults. `--review` uses an in-memory history, suppresses updates to those preferences and disables helper changes.
+- The developer test script deliberately keeps disposable projects, Gradle homes, logs and database copies under ignored `.build/lab.*` directories for local investigation. Remove those generated folders after review when no longer needed.
 
-## What the app does not do
-
-- No URLSession, no telemetry endpoints, no crash reporters
-- No remote build cache
-- No Develocity / Build Scan upload
-- No invocation of `./gradlew` (which could download a Gradle distribution)
-
-The hardened-runtime entitlements file ships **empty**: no network client
-entitlement, no sandbox file-access prompts. The app is distributed as a
-non-sandboxed Developer ID binary so it can read the local Gradle home and
-projects you choose.
-
-## Third-party SDKs
-
-None. GradleLens links only Apple system frameworks and the system SQLite library.
-See [`NOTICE`](NOTICE).
+There are no third-party runtime SDKs. See [NOTICE](NOTICE).

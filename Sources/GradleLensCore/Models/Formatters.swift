@@ -46,16 +46,20 @@ public enum DurationFormat: Sendable {
         }
 
         let leftovers = remaining.trimmingCharacters(in: .whitespaces)
-        if total == 0 && !leftovers.isEmpty {
+        if !leftovers.isEmpty {
             return nil
         }
         return total
     }
 
+    public static func signed(_ interval: TimeInterval) -> String {
+        (interval < 0 ? "−" : interval > 0 ? "+" : "") + display(interval)
+    }
+
     public static func display(_ interval: TimeInterval) -> String {
-        if interval.isNaN || interval.isInfinite { return "—" }
+        if !interval.isFinite || abs(interval) > 1e12 { return "—" }
         let absValue = abs(interval)
-        if absValue < 0.001 { return "0ms" }
+        if absValue < 0.0005 { return "0ms" }
         if absValue < 1 {
             return "\(Int((absValue * 1000).rounded()))ms"
         }

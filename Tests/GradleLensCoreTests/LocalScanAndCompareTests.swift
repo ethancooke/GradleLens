@@ -41,7 +41,7 @@ struct CaptureMergeTests {
         #expect(merged.outcome == .failed)
         #expect(merged.declaredOutcome == .failed)
         #expect(merged.hasStartOffsets)
-        #expect(merged.summary.startup == profile.summary.startup)
+        #expect(merged.summary.phases.isEmpty)
         #expect(merged.tasks.contains { $0.path == ":app:test" && $0.result == .failed })
     }
 }
@@ -123,7 +123,7 @@ struct CaptureScriptInstallerTests {
     func bundled() {
         let script = CaptureScriptInstaller.bundledScript()
         #expect(script.contains("GradleLensCollector"))
-        #expect(script.contains("build/reports/gradlelens"))
+        #expect(script.contains(".gradle/gradlelens/runs"))
         #expect(script.contains("schemaVersion"))
         #expect(!script.contains("missing from the application bundle"))
     }
@@ -165,7 +165,7 @@ struct CaptureScriptInstallerTests {
 
 @Suite("BuildIndexer scan pairing")
 struct BuildIndexerScanTests {
-    @Test("Pairs a scan with a nearby profile and records failure + git")
+    @Test("Keeps same-second reports independent and preserves failure evidence")
     func pairScanAndProfile() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("GradleLens-scan-\(UUID().uuidString)", isDirectory: true)
@@ -221,19 +221,23 @@ struct BuildIndexerScanTests {
         let project = GradleProject(rootPath: root.path, name: "scanned", lastOpenedAt: .now, source: .manual)
         try await store.upsertProject(project)
         let (result, _) = try await BuildIndexer().index(project: project, store: store)
-        #expect(result.imported == 1)
+        #expect(result.imported == 2)
         #expect(result.failed == 0)
-
         let builds = try await store.builds(forProjectID: project.id)
-        #expect(builds.count == 1)
-        #expect(builds[0].outcome == .failed)
-        #expect(builds[0].hasLocalScan)
-        #expect(builds[0].profilePath != nil)
-        #expect(builds[0].gitBranch == "main")
-
-        let detail = await BuildIndexer().loadDetail(for: builds[0])
-        #expect(detail.scan?.outcome == .failed)
+        #expect(builds.count == 2)
+        let captured = try #require(builds.first { $0.hasLocalScan })
+        #expect(captured.outcome == .failed)
+        #expect(captured.profilePath == nil)
+        #expect(captured.gitBranch == "main")
+        #expect(builds.first { !$0.hasLocalScan }?.outcome == .unknown)
+        let detail = try await store.detail(for: captured)
         #expect(detail.report?.outcome == .failed)
         #expect(detail.report?.hasStartOffsets == true)
+        try FileManager.default.removeItem(at: scanDir)
+        let (afterClean, _) = try await BuildIndexer().index(project: project, store: store)
+        #expect(afterClean.imported == 0 && afterClean.skippedExisting == 1)
+        let saved = try await store.detail(for: captured)
+        #expect(saved.report == detail.report)
+        #expect(saved.report?.tasks.count == 3)
     }
 }

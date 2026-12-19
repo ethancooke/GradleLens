@@ -93,9 +93,9 @@ struct GradleTestDataIntegrationTests {
 
         let failedTask = try #require(parsed.first { $0.requestedTasks == ["failOnPurpose"] })
         #expect(failedTask.tasks.contains { $0.path == ":failOnPurpose" })
-        // Gradle 9 left the result cell empty for this failing task, so outcome is succeeded.
-        #expect(failedTask.outcome == .succeeded)
-        #expect(failedTask.tasks.first { $0.path == ":failOnPurpose" }?.result == .executed)
+        // Gradle 9 left the result cell empty for this failing task, so the outcome is unknown.
+        #expect(failedTask.outcome == .unknown)
+        #expect(failedTask.tasks.first { $0.path == ":failOnPurpose" }?.result == .unknown)
     }
 
     @Test("Parses hand-authored sample reports with FAILED and FROM-CACHE")

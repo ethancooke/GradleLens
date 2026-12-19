@@ -29,6 +29,7 @@ public struct BuildRecord: Sendable, Identifiable, Hashable, Codable {
     public let gitBranch: String?
     public let gitCommit: String?
     public let importedAt: Date
+    public let context: RunContext
 
     public init(
         id: UUID = UUID(),
@@ -42,7 +43,8 @@ public struct BuildRecord: Sendable, Identifiable, Hashable, Codable {
         scanPath: String? = nil,
         gitBranch: String? = nil,
         gitCommit: String? = nil,
-        importedAt: Date = .now
+        importedAt: Date = .now,
+        context: RunContext = RunContext()
     ) {
         self.id = id
         self.projectID = projectID
@@ -56,10 +58,11 @@ public struct BuildRecord: Sendable, Identifiable, Hashable, Codable {
         self.gitBranch = gitBranch
         self.gitCommit = gitCommit
         self.importedAt = importedAt
+        self.context = context
     }
 
     public var requestedTasksLabel: String {
-        requestedTasks.isEmpty ? "(default tasks)" : requestedTasks.joined(separator: "  ")
+        commandKey
     }
 
     public var profileURL: URL? {
@@ -78,7 +81,7 @@ public struct BuildQuery: Sendable, Equatable {
     public var outcome: BuildOutcome?
     public var limit: Int
 
-    public init(search: String = "", outcome: BuildOutcome? = nil, limit: Int = 2000) {
+    public init(search: String = "", outcome: BuildOutcome? = nil, limit: Int = -1) {
         self.search = search
         self.outcome = outcome
         self.limit = limit

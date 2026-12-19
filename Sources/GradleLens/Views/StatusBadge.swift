@@ -40,7 +40,7 @@ struct TaskResultBadge: View {
         case .executed: .accentColor
         case .fromCache: .teal
         case .upToDate: .secondary
-        case .skipped, .noWork: .orange
+        case .skipped, .noSource, .noWork: .orange
         case .failed: .red
         case .unknown: .secondary
         }
@@ -53,7 +53,7 @@ extension TaskResult {
         case .executed: .accentColor
         case .fromCache: .teal
         case .upToDate: Color.secondary.opacity(0.7)
-        case .skipped, .noWork: .orange
+        case .skipped, .noSource, .noWork: .orange
         case .failed: .red
         case .unknown: .gray
         }

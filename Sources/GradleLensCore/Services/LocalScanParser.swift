@@ -33,13 +33,20 @@ public struct LocalScanParser: Sendable {
         } catch {
             throw GradleLensError.profileParseFailed("Invalid scan JSON: \(error.localizedDescription)")
         }
+        let rows = dto.tasks ?? []
+        guard dto.schemaVersion == 1, dto.durationSeconds >= 0, dto.durationSeconds < 1e10,
+              Set(rows.map(\.path)).count == rows.count,
+              rows.allSatisfy({ !$0.path.isEmpty && $0.durationSeconds >= 0 && $0.durationSeconds < 1e10
+                  && ($0.startOffsetSeconds ?? 0) >= 0 && ($0.startOffsetSeconds ?? 0) < 1e10 }) else {
+            throw GradleLensError.io("Invalid legacy capture or duplicate task paths.")
+        }
         return LocalScan(
             sourcePath: sourcePath,
             schemaVersion: dto.schemaVersion,
             startedAt: dto.startedAt,
             finishedAt: dto.finishedAt,
             duration: dto.durationSeconds,
-            outcome: BuildOutcome(rawValue: dto.outcome) ?? .unknown,
+            outcome: dto.outcome == "failed" || rows.contains { $0.result == "failed" } ? .failed : .unknown,
             requestedTasks: dto.requestedTasks ?? [],
             excludedTasks: dto.excludedTasks ?? [],
             gradleVersion: dto.gradleVersion,

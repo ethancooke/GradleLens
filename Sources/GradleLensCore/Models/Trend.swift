@@ -115,6 +115,10 @@ public struct TrendStats: Sendable, Hashable {
     }
 
     public var isEmpty: Bool { count == 0 }
+    public var included = 0
+    public var basis: TimingBasis?
+    public var lowerQuartile: Double?
+    public var upperQuartile: Double?
 }
 
 public struct CommandSeries: Sendable, Identifiable, Hashable {
@@ -123,7 +127,7 @@ public struct CommandSeries: Sendable, Identifiable, Hashable {
     public let runCount: Int
     public let latestAt: Date
     public let failureRate: Double
-    public let medianDuration: TimeInterval
+    public let medianDuration: TimeInterval?
     public let recentDurations: [TimeInterval]
 
     public init(
@@ -131,7 +135,7 @@ public struct CommandSeries: Sendable, Identifiable, Hashable {
         runCount: Int,
         latestAt: Date,
         failureRate: Double,
-        medianDuration: TimeInterval,
+        medianDuration: TimeInterval?,
         recentDurations: [TimeInterval]
     ) {
         self.key = key
@@ -160,5 +164,10 @@ public struct TrendSnapshot: Sendable, Hashable {
 }
 
 public extension BuildRecord {
-    var commandKey: String { CommandKey.make(requestedTasks) }
+    var commandKey: String {
+        let command = CommandKey.make(requestedTasks)
+        return ([command] + context.exclusions.map { "-x \($0)" }
+            + (context.flags.contains("rerun") ? ["--rerun-tasks"] : [])
+            + (context.flags.contains("options omitted") ? ["[options omitted]"] : [])).joined(separator: " ")
+    }
 }

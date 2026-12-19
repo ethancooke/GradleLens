@@ -59,7 +59,7 @@ struct BuildIndexerTests {
         let builds = try await store.builds(forProjectID: project.id)
         #expect(builds.count == 1)
         #expect(builds[0].requestedTasks == ["assemble", "test"])
-        #expect(builds[0].gradleVersion == "8.11.1")
+        #expect(builds[0].gradleVersion == nil)
         #expect(abs(builds[0].duration - 12.345) < 0.000_1)
     }
 }

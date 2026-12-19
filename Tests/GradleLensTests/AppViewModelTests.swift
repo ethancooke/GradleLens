@@ -212,7 +212,7 @@ struct AppViewModelTests {
         #expect(viewModel.trendSnapshot?.stats.medianDuration == 31)
     }
 
-    @Test("First launch can prompt for capture; tests can skip the prompt")
+    @Test("First launch offers project discovery before capture")
     func capturePrompt() async throws {
         let store = try BuildHistoryStore.inMemory()
         let defaults = UserDefaults(suiteName: "GradleLensTests-\(UUID().uuidString)")!
@@ -232,7 +232,8 @@ struct AppViewModelTests {
             defaults: defaults
         )
         await viewModel.bootstrap()
-        #expect(viewModel.showCaptureOnboarding == true)
+        #expect(viewModel.showProjectManager)
+        viewModel.showProjectManager = false
         viewModel.dismissCaptureOnboarding()
         #expect(viewModel.showCaptureOnboarding == false)
 

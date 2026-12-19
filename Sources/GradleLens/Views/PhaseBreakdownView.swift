@@ -35,6 +35,6 @@ struct PhaseBreakdownView: View {
     private func barWidth(for duration: TimeInterval, in totalWidth: CGFloat) -> CGFloat {
         let maxDuration = max(summary.totalBuildTime, summary.phases.map(\.duration).max() ?? 0)
         guard maxDuration > 0 else { return 0 }
-        return max(4, totalWidth * CGFloat(duration / maxDuration))
+        return duration == 0 ? 0 : max(1, totalWidth * CGFloat(duration / maxDuration))
     }
 }

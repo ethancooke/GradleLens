@@ -47,7 +47,7 @@ struct GradleTestDataAppTests {
         #expect(!viewModel.filteredBuilds.isEmpty)
         viewModel.searchText = ""
         viewModel.outcomeFilter = .failed
-        // Live Gradle 9 failOnPurpose report has an empty result cell, so it indexes as succeeded.
+        // Live Gradle 9 failOnPurpose report has an empty result cell, so only explicit failures qualify.
         #expect(viewModel.filteredBuilds.allSatisfy { $0.outcome == .failed })
     }
 
