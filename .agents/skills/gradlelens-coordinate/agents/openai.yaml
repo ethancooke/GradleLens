@@ -1,0 +1,4 @@
+interface:
+  display_name: "GradleLens · Team coordination"
+  short_description: "Split the roadmap into safe parallel assignments"
+  default_prompt: "Use $gradlelens-coordinate. Plan work for up to 20 contributors with dependencies, file ownership and integration checks."

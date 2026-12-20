@@ -1,0 +1,4 @@
+interface:
+  display_name: "GradleLens · Feature delivery"
+  short_description: "Implement one bounded GradleLens roadmap change"
+  default_prompt: "Use $gradlelens-build. Implement the next ready GradleLens roadmap item and verify its acceptance criteria."

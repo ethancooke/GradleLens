@@ -3,22 +3,72 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
-mkdir -p .build
-lab="$(mktemp -d "$root/.build/lab.XXXXXX")"
-export GRADLE_USER_HOME="$lab/home"
-export GRADLELENS_LAB="$lab/BuildLab"
 gradle="${GRADLE_BIN:-$(command -v gradle || true)}"
 if [[ -z "${JAVA_HOME:-}" && -x "/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/java" ]]; then
     export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 fi
 if [[ ! -x "$gradle" ]]; then echo "Set GRADLE_BIN to an installed Gradle distribution." >&2; exit 2; fi
+mkdir -p .build
+if [[ "${1:-}" == --benchmark ]]; then
+    shift
+    exec python3 -u Scripts/benchmark-capture.py "$@"
+fi
+if [[ $# == 1 && "${1:-}" == --tests ]]; then
+    exec /bin/bash Scripts/Probes/test-lab.sh "$gradle"
+fi
+if [[ $# == 1 && "${1:-}" == --dependencies ]]; then
+    exec /bin/bash Scripts/Probes/dependency-lab.sh "$gradle"
+fi
+if (( $# )) && [[ $# != 1 || "$1" != --probe ]]; then
+    echo "Usage: $0 [--benchmark [--repetitions N] | --probe | --tests | --dependencies]" >&2
+    exit 2
+fi
+lab="$(mktemp -d "$root/.build/lab.XXXXXX")"
+export GRADLE_USER_HOME="$lab/home"
+export GRADLELENS_LAB="$lab/BuildLab"
 helper="$root/Sources/GradleLensCore/Resources"
 mkdir -p "$GRADLELENS_LAB/catalog" "$GRADLELENS_LAB/checkout"
 cp Examples/BuildLab/*.gradle "$GRADLELENS_LAB/"
 cd "$GRADLELENS_LAB"
 echo "Review project: $PWD"
 trap '"$gradle" --offline --stop >/dev/null 2>&1 || true' EXIT
-common=(--offline --console=plain --warning-mode fail --configuration-cache --parallel --max-workers=3 --build-cache)
+base=(--offline --console=plain --warning-mode fail --parallel --max-workers=3 --build-cache)
+common=("${base[@]}" --configuration-cache)
+if [[ "${1:-}" == --probe ]]; then
+    run_probe() {
+        local name="$1" expected="$2" code=0 cache=--configuration-cache
+        shift 2
+        if [[ "$name" == disabled ]]; then cache=--no-configuration-cache; fi
+        "$gradle" "${base[@]}" "$cache" -I "$root/Scripts/Probes/evidence.init.gradle.kts" "$@" > "$lab/$name.log" 2>&1 || code=$?
+        if [[ "$code" != "$expected" ]]; then cat "$lab/$name.log"; exit 1; fi
+        echo "$name"
+        grep -E '^PROBE |^Calculating task graph|^Configuration cache entry' "$lab/$name.log"
+    }
+    run_probe first 0 verifyShop
+    run_probe reuse 0 verifyShop
+    run_probe clean 0 clean
+    run_probe restored 0 verifyShop
+    run_probe input 0 verifyShop -Pedition=changed
+    run_probe property 0 verifyShop -Pserialized
+    run_probe property-reuse 0 verifyShop -Pserialized
+    printf '\nThread.sleep(250)\n' >> build.gradle
+    run_probe edited 0 verifyShop -Pserialized
+    run_probe edited-reuse 0 verifyShop -Pserialized
+    run_probe failed 1 verifyShop -Pserialized -PbrokenSettings
+    run_probe disabled 0 verifyShop
+    for name in reuse restored; do
+        grep -q 'Configuration cache entry reused' "$lab/$name.log"
+    done
+    for module in catalog checkout; do
+        grep -q "^PROBE task=:$module:render .* fromCache=false upToDate=false" "$lab/first.log"
+        grep -q "^PROBE task=:$module:render .* fromCache=false upToDate=true" "$lab/reuse.log"
+        grep -q "^PROBE task=:$module:render .* fromCache=true" "$lab/restored.log"
+    done
+    cd "$root"
+    GRADLELENS_PROBE="$lab" swift test --filter ConfigurationProbeTests
+    echo "Inspect the configuration change in $lab/edited.log and the next run in $lab/edited-reuse.log"
+    exit 0
+fi
 run_case() {
     local name="$1" expected="$2" code=0
     shift 2

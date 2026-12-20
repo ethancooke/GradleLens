@@ -1,0 +1,54 @@
+subprojects {
+    repositories {
+        maven {
+            url = rootProject.file("repository")
+            metadataSources { mavenPom() }
+        }
+    }
+
+    def graph = { String name ->
+        def declarations = configurations.dependencyScope("${name}Dependencies")
+        configurations.resolvable(name) { extendsFrom(declarations.get()) }
+    }
+    def classpath = graph("storeRuntime")
+    def metadata = graph("metadataOnly")
+    def emptyGraph = graph("emptyRuntime")
+    def broken = graph("brokenRuntime")
+    graph("unusedRuntime")
+    configurations.configureEach {
+        def identity = incoming.path
+        incoming.beforeResolve {
+            println "RESOLVING $identity"
+            if (identity.endsWith(":unusedRuntime")) {
+                throw new GradleException("Unused configuration was resolved")
+            }
+        }
+    }
+    def version = name == "catalog" ? providers.gradleProperty("catalogVersion").getOrElse("1.0") : "1.0"
+    dependencies {
+        add("storeRuntimeDependencies", "lab:store:$version")
+        if (project.name == "checkout") add("storeRuntimeDependencies", "lab:shared:2.0")
+        add("metadataOnlyDependencies", "lab:descriptor:1.0")
+        add("brokenRuntimeDependencies", "lab:missing:1.0")
+        add("unusedRuntimeDependencies", "lab:unused:1.0")
+    }
+
+    if (name == "catalog" && providers.gradleProperty("metadata").isPresent()) {
+        // This module deliberately has a POM but no artifact.
+        def result = metadata.get().incoming.resolutionResult
+        println "METADATA " + result.allComponents.size()
+    }
+    if (name == "catalog" && providers.gradleProperty("emptyGraph").isPresent()) {
+        println "EMPTY " + emptyGraph.get().incoming.resolutionResult.allDependencies.size()
+    }
+
+    tasks.register("collect", Sync) {
+        from classpath
+        into layout.buildDirectory.dir("selected")
+    }
+    tasks.register("broken", Sync) {
+        from broken
+        into layout.buildDirectory.dir("missing")
+    }
+    tasks.register("idle")
+}

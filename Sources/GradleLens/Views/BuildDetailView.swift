@@ -152,7 +152,7 @@ struct BuildDetailView: View {
     private var supplementButton: some View {
         Button("Inspect log or JUnit XML…") {
             let panel = NSOpenPanel()
-            panel.message = "Read one local log or XML file (up to 4 MB). Task or test names may appear on screen. Nothing is saved."
+            panel.message = "Read one local log or XML file (up to 4 MB). Task, suite, class and test names may appear on screen. Nothing is saved."
             panel.begin { response in
                 guard response == .OK, let url = panel.url else { return }
                 Task {
@@ -245,7 +245,7 @@ struct BuildDetailView: View {
             if let commit = row.gitCommit { LabeledContent("Commit", value: String(commit.prefix(12))) }
             if !row.context.flags.isEmpty { LabeledContent("Recorded options", value: row.context.flags.joined(separator: ", ")) }
             if let schema = row.context.schema, schema >= 2 {
-                Text("Only recorded options are compared. Project properties, implicit defaults, machine load and daemon warmth may differ. Configuration cache indicates activation, not a verified hit.")
+                Text("Only recorded options are compared. Project properties, implicit defaults, machine load and daemon warmth may differ. The configuration cache flag shows activation. Inspect the console log to check reuse.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let file = row.scanURL ?? row.profileURL {

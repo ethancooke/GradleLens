@@ -1,0 +1,45 @@
+{
+  "item": "1.3",
+  "workers": [
+    {
+      "id": "contract",
+      "goal": "Document the existing report contract and propose an additive compatibility policy before implementation.",
+      "skills": ["capture"],
+      "owns": ["docs/CAPTURE_CONTRACT.md"],
+      "after": [],
+      "proof": "Map one automatic and one launcher record to the decoder. Include identity, units, privacy, missingness and unsupported versions."
+    },
+    {
+      "id": "risk",
+      "goal": "Identify a realistic migration failure and a misleading UI interpretation in current history.",
+      "skills": ["analyze", "verify"],
+      "owns": [],
+      "after": [],
+      "proof": "Return reproduction steps and expected behavior for a snapshot whose source was removed."
+    },
+    {
+      "id": "fixtures",
+      "goal": "Create synthetic reports for legacy v1, work v2, launcher v3 wrapping v2, unsupported outer and nested versions, partial, missing and measured-empty evidence. Represent disabled collection only as the accepted contract permits.",
+      "skills": ["capture", "verify"],
+      "owns": ["Tests/GradleLensCoreTests/Fixtures/Contract"],
+      "after": ["contract"],
+      "proof": "List each fixture's source, expected import result and evidence limits. No local paths or real user values."
+    },
+    {
+      "id": "reader",
+      "goal": "Verify the importer against the accepted contract. Fix decoder gaps in scope only. Preserve the current producers.",
+      "skills": ["build", "capture"],
+      "owns": ["Sources/GradleLensCore/Services/EventParser.swift", "Tests/GradleLensCoreTests/ReportContractTests.swift"],
+      "after": ["contract", "fixtures"],
+      "proof": "Show focused tests for legacy, supported work and launcher payloads, unsupported outer and nested versions and missing data. Flag normalization changes for the integrator."
+    },
+    {
+      "id": "integration",
+      "goal": "Verify the combined change. Handle index invalidation only if normalization changed. Update status after evidence review.",
+      "skills": ["verify", "build"],
+      "owns": ["Sources/GradleLensCore/Services/BuildIndexer.swift", "Tests/GradleLensCoreTests/BuildIndexerTests.swift", "roadmap.md", "docs/REVIEW_CHECKLIST.md"],
+      "after": ["reader", "risk"],
+      "proof": "Replay a retained snapshot after source removal, repeat indexing, run the real capture harness and final Swift checks. Report unproven claims."
+    }
+  ]
+}

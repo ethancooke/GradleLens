@@ -1,0 +1,18 @@
+plugins { id 'java' }
+
+dependencies {
+    testImplementation files('lib/junit-4.13.2.jar', 'lib/hamcrest-core-1.3.jar')
+}
+
+['separate', 'merged'].each { mode ->
+    tasks.register("${mode}Test", Test) {
+        testClassesDirs = sourceSets.test.output.classesDirs
+        classpath = sourceSets.test.runtimeClasspath
+        include '**/RetryTest.class'
+        reports.junitXml.mergeReruns = mode == 'merged'
+    }
+}
+
+tasks.named('test') {
+    include '**/PassingTest.class'
+}

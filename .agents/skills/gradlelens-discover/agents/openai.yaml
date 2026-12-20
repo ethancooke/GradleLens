@@ -1,0 +1,4 @@
+interface:
+  display_name: "GradleLens · Product discovery"
+  short_description: "Choose useful, measurable GradleLens features"
+  default_prompt: "Use $gradlelens-discover. Identify the next opportunity for a developer investigating a slow build."

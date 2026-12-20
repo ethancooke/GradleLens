@@ -52,6 +52,30 @@ For longer histories, try [the simulated percentile dashboard](TRENDS.md).
 - [ ] Resize the window. Try keyboard selection, light and dark appearances, VoiceOver, long task names and the inspector. Check that durations and outcomes remain legible and that the comparison can be exited without losing your place.
 - [ ] Check **Settings** in review mode. Installing and removing a helper should be disabled. Quit. In normal mode review any legacy helper warning before trying a trusted project.
 
+## Check configuration cache explanations
+
+Run `Scripts/test-capture.sh --probe` and use the log directory it prints. In any run detail choose **Inspect log or JUnit XML**. Check each selected file independently.
+
+- [ ] Compare `edited.log` with `edited-reuse.log`. Expect **Stored** with a file change, then **Reused**. Check the original lines for the file name. The inspector should omit it.
+- [ ] Open `property.log`, then `input.log`. A configuration property change prevents reuse. A task input change allows reuse even though both render tasks execute.
+- [ ] Open `failed.log`. Verify the build failure and the stored cache entry appear together. Open `disabled.log` and expect **Unconfirmed** because ordinary console messages give no final cache verdict.
+- [ ] Dismiss the sheet. The original run's outcome and duration should stay unchanged.
+
+## Inspect test outcomes
+
+Run [the test probe](CAPTURE_BASELINE.md#test-executions-and-retries). Open **Runs → Inspect log or JUnit XML** and choose files from the printed test evidence folder.
+
+- [ ] Open `merged.xml`. Expect three rows. Filter **Passed on retry** for `verifiesOrder`, then **Failed** for `alwaysFails`. Each shows one retry. Assertion messages and standard output should be absent.
+- [ ] Open `separate.xml`. Expect five rows and three failures. Search for `verifiesOrder` and confirm the failed and successful rows remain separate.
+- [ ] Open `restored.xml`. Check that `pending` is skipped and `verifiesOrder` has a duration. The file came from the build cache. Inspecting it should leave the selected run and history unchanged.
+
+## Inspect dependency resolution
+
+Run [the offline dependency probe](CAPTURE_BASELINE.md#dependency-resolution). In the printed directory, open `control/missing.log` and `observed/missing.log` separately using **Runs → Inspect log or JUnit XML**.
+
+- [ ] Each file should identify a dependency resolution failure. Check the indicated line against its own log. No repository locations or dependency coordinates should appear in the summary.
+- [ ] Compare `observed/empty.log` and `observed/reuse.log` in a text editor. Only the first has an explicit empty graph. Confirm no log contains a resolution start for `unusedRuntime`.
+
 ## Project discovery
 
 - [ ] Open **Manage projects**, choose a folder containing multiple projects and enable IDE recents. Check that the same root appears only once. Filter, select a subset, apply, then reopen the picker to verify the selections.

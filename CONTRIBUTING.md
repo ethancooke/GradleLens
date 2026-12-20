@@ -12,6 +12,8 @@ found it.
 
 ## Getting started
 
+Working with a coding agent? The [agent workflows](docs/AGENT_WORKFLOWS.md) cover individual assignments, parallel work and ways to check the results.
+
 Requirements:
 
 - **Apple Silicon** Mac (arm64).

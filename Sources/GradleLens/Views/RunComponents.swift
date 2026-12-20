@@ -102,12 +102,46 @@ struct SupportingEvidenceView: View {
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
-            Text("Selected file only · up to 80 entries. GradleLens cannot confirm the run and will not store this file or change its verdict.")
+            Text("Selected file only. GradleLens cannot confirm the run and will not store this file or change its verdict.")
                 .foregroundStyle(.secondary)
-            List(Array(evidence.lines.enumerated()), id: \.offset) { _, text in
-                Text(text).font(.body.monospaced()).textSelection(.enabled)
+            if let failure = evidence.dependencyFailure {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Dependency resolution failed", systemImage: "exclamationmark.triangle").font(.headline)
+                    if let line = failure.missingModuleLine {
+                        Text("Gradle couldn’t find a module. Check the name and version on line \(line) of the original log, then review the repositories listed below it.")
+                    } else {
+                        Text("Check the configuration on line \(failure.line) of the original log and the causes that follow.")
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
-        }.padding(20).frame(width: 540, height: 370)
+            if let cache = evidence.configurationCache {
+                VStack(alignment: .leading, spacing: 4) {
+                    LabeledContent("Configuration cache", value: cache.outcome?.rawValue ?? "Unconfirmed")
+                        .font(.headline)
+                    if cache.conflicting {
+                        Text("Multiple cache decisions appear in this log. Check the original messages.")
+                    } else if let reason = cache.reason {
+                        Text(reason.rawValue)
+                    } else if cache.outcome == .reused {
+                        Text("Gradle reused the configuration. Tasks can still run when their inputs change.")
+                    } else if cache.outcome == .stored {
+                        Text("Gradle saved a configuration. GradleLens couldn’t identify why it was recalculated.")
+                    } else {
+                        Text("No recognized configuration cache result in this log.")
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            if let report = evidence.tests {
+                JUnitResultsView(report: report)
+            } else {
+                List(Array(evidence.lines.enumerated()), id: \.offset) { _, text in
+                    Text(text).font(.body.monospaced()).textSelection(.enabled)
+                }
+                Text("Showing up to 80 matching lines.").font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(20).frame(width: evidence.tests == nil ? 540 : 680, height: evidence.tests == nil ? 450 : 510)
     }
 }
 

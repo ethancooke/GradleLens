@@ -12,6 +12,7 @@
   <a href="#install">Install</a> ·
   <a href="#try-the-sample">Try the sample</a> ·
   <a href="docs/GETTING_STARTED.md">Getting started</a> ·
+  <a href="roadmap.md">Roadmap</a> ·
   <a href="PRIVACY.md">Privacy</a>
 </p>
 
@@ -60,7 +61,7 @@ Open **Manage projects** to find recent Android Studio or IntelliJ projects, wat
 - **Overview** highlights slow commands, recurring failures and the latest matching success. Open a task to inspect its history or compare the slow build with a real run close to the median.
 - **Capture health** checks the project list and installed helper, shows which timings GradleLens received and flags incomplete reports. [How insights work](docs/TRENDS.md#how-insights-work)
 - **Inputs and build scripts** shows changed task inputs, project options and ordering rules. Choose **View source** to inspect the relevant lines when the local file still matches the captured version.
-- **Runs** shows the failing task, recorded execution reasons and overlapping work. Inspect a console log or JUnit XML file in memory for more detail.
+- **Runs** shows the failing task, recorded execution reasons and overlapping work. Choose **Inspect log or JUnit XML** to [check configuration cache reuse](docs/GETTING_STARTED.md#check-configuration-cache-reuse), [locate a dependency failure](docs/GETTING_STARTED.md#inspect-a-dependency-failure) or [search test results and retries](docs/GETTING_STARTED.md#inspect-test-results).
 - **Compare** shows changes since the previous matching success. Pin a baseline to compare two runs manually. GradleLens flags differences that make a timing comparison unreliable.
 - **Trends** charts build volume, outcomes and percentiles by command, branch and time interval. Select an individual task to follow it across builds.
 - **Workspace now** shows the current Git state, project structure and local build cache inventory.
@@ -86,6 +87,8 @@ Scripts/test-capture.sh
 ```
 
 The script uses an isolated Gradle home, exercises cache reuse and changed inputs, and creates a second project with a reproducible slowdown. Additional scenarios isolate each change and edit a task ordering rule. Five failures are intentional. It prints a command for each project to open the results in memory. Follow the [review checklist](docs/REVIEW_CHECKLIST.md) to verify each scenario.
+
+To check what automatic capture costs, run `Scripts/test-capture.sh --benchmark` with Python 3.9 or newer. It compares three isolated builds with the helper absent, included and excluded. See the [measurements and API probes](docs/CAPTURE_BASELINE.md) for the results and limitations.
 
 [![Build](https://github.com/ethancooke/GradleLens/actions/workflows/build.yml/badge.svg)](https://github.com/ethancooke/GradleLens/actions/workflows/build.yml)
 

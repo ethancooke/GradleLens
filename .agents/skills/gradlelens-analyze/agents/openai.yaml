@@ -1,0 +1,4 @@
+interface:
+  display_name: "GradleLens · Build analysis"
+  short_description: "Diagnose slowdowns and verify metric semantics"
+  default_prompt: "Use $gradlelens-analyze. Explain the last three slow builds with matched runs and test an alternative explanation."

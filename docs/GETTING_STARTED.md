@@ -53,9 +53,31 @@ If using the repository helper directly, replace the first path below with the a
 | Terminal launcher | Client elapsed, final exit, Gradle work result, tasks and recorded options | Start in the project root. Use one invocation per command. A failure before the helper loads can leave no record. |
 | Init script via Gradle `-I` or Settings | Task spans, work result and reasons | No final client exit or end-to-end time. No task span if no tasks finish. |
 | `./gradlew --profile build` | HTML total, reported phases and task durations | English HTML layouts only. A blank result is unknown. No automatic performance baseline. |
-| **Inspect log or JUnit XML** | In-memory line references, classifications or failing test names | Choose one UTF-8 file up to 4 MiB. The app cannot authenticate its association to the run. |
+| **Inspect log or JUnit XML** | In-memory line references, classifications, test results, durations and explicit retries | Choose one UTF-8 file up to 4 MiB. The app cannot authenticate its association to the run. |
+
+## Inspect a dependency failure
+
+In **Runs**, choose **Inspect log or JUnit XML** and select the plain console log of one failed build. For recognized Gradle resolution errors, the inspector points to the configuration in the original log. When Gradle also identifies a missing module and lists the locations it searched, check the indicated line for the library name and version, then verify the repository list. The inspector omits dependency coordinates and repository locations from these messages.
+
+## Inspect test results
+
+In **Runs**, choose **Inspect log or JUnit XML**. Select a single XML report, usually under the module's `build/test-results/test/` directory. Search for a class or test name, or filter for failures, passes on retry and skips.
+
+GradleLens counts the test case rows in the file. A merged report can show **Passed on retry** or a failure with multiple attempts. Separate rows with the same name stay separate because they could be distinct tests. The time shown is the XML row's duration. A dash means no usable duration was recorded.
+
+An up-to-date task or a build cache hit can leave a report on disk without executing any tests. Opening a report never adds executions to the selected run or to history.
 
 **Before using automatic capture**, test one terminal invocation first. Settings installs a script into the Gradle home shown in that window. Every build using that home can load it. Use a dedicated home for compatible builds. IDE and terminal homes can differ. A previously installed helper can affect every build even while GradleLens is closed. Settings offers **Update helper** for a recognized older copy, **Reinstall helper** for the current version and **Move helper to Trash** for either. Each change requires confirmation. Review other modified copies manually. Relaunch normally to manage this setting if you started with `--review`.
+
+## Check configuration cache reuse
+
+Open **Runs** and select **Inspect log or JUnit XML**. Choose the plain console log of one completed build. GradleLens looks for English Gradle messages in the selected file. The summary belongs to that file alone and leaves the selected run and trends unchanged.
+
+- **Reused** means Gradle reported loading an existing configuration. Tasks can still execute when their own inputs change.
+- **Stored** means Gradle reported saving an entry. Check the reason below it. A new task selection may have no entry yet, or a changed file or property may have prevented reuse. Even a failed build can report a stored entry.
+- **Unconfirmed** means the file contains no recognized final cache message or the messages disagree. A recorded activation flag alone cannot confirm reuse.
+
+Use the line numbers to find details in your original log. The summary omits property names and file paths from cache explanations. The app cannot derive a configuration duration from a cache result.
 
 ## When a run is missing
 

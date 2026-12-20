@@ -84,3 +84,17 @@ jobs:
           cache-disabled: true
       - name: Capture, clean and replay in an isolated project
         run: Scripts/test-capture.sh
+      - name: Compare automatic capture with excluded and uninstrumented builds
+        run: Scripts/test-capture.sh --benchmark --repetitions 1
+      - name: Check task events, configuration timings and cache diagnostics
+        run: Scripts/test-capture.sh --probe
+      - name: Check dependency resolution against offline controls
+        run: Scripts/test-capture.sh --dependencies
+      - name: Provision JUnit fixture dependencies
+        run: |
+          mkdir -p "$RUNNER_TEMP/test-libs"
+          cd "$RUNNER_TEMP/test-libs"
+          curl --fail --silent --show-error --retry 3 -O https://repo.maven.apache.org/maven2/junit/junit/4.13.2/junit-4.13.2.jar
+          curl --fail --silent --show-error --retry 3 -O https://repo.maven.apache.org/maven2/org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar
+      - name: Verify test events against JUnit reports and controls
+        run: GRADLELENS_TEST_LIBS="$RUNNER_TEMP/test-libs" Scripts/test-capture.sh --tests

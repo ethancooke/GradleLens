@@ -1,0 +1,4 @@
+interface:
+  display_name: "GradleLens · Verification"
+  short_description: "Prove GradleLens changes against real builds"
+  default_prompt: "Use $gradlelens-verify. Review the current change, run the relevant evidence checks and report remaining risks."

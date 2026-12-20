@@ -1,0 +1,4 @@
+interface:
+  display_name: "GradleLens · Gradle capture"
+  short_description: "Probe Gradle and protect the capture contract"
+  default_prompt: "Use $gradlelens-capture. Check whether this evidence survives configuration reuse without changing build behavior."

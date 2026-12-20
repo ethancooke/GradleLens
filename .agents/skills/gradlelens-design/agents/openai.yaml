@@ -1,0 +1,4 @@
+interface:
+  display_name: "GradleLens · macOS design"
+  short_description: "Design and check native GradleLens investigations"
+  default_prompt: "Use $gradlelens-design. Improve the path from a trend spike to a supported explanation in the Mac app."

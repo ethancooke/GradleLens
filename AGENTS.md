@@ -6,6 +6,35 @@ GradleLens is a **local-only macOS developer tool** (Apple Silicon, macOS 14+) t
 Gradle builds, the local build cache, project structure, and git status on this machine. Swift 6
 strict concurrency. SwiftUI-first. Swift Package Manager layout. No network, no server.
 
+## Working on GradleLens
+
+Help a Mac developer answer **what happened, what changed, and what can I check next?**
+Keep ordinary adoption free of project edits. Explain which observations support a diagnosis,
+which are missing and which are only hypotheses. A lab result proves feasibility in its
+tested environment. Check the shipping code before promising a feature.
+
+The skills below live in this repository. If your client does not load skills automatically,
+open the matching Markdown file directly. Start with one and follow relevant links as needed.
+Use the current [roadmap](roadmap.md) for priorities and [capture baseline](docs/CAPTURE_BASELINE.md)
+for experimental results. The older review is historical.
+
+| Request | Start here |
+| --- | --- |
+| “What should we build?” Competitive gaps and new ideas | [gradlelens-discover](.agents/skills/gradlelens-discover/SKILL.md) |
+| “Build the next one.” Scope, implement and integrate | [gradlelens-build](.agents/skills/gradlelens-build/SKILL.md) |
+| Gradle instrumentation, compatibility, reports or SQLite | [gradlelens-capture](.agents/skills/gradlelens-capture/SKILL.md) |
+| “Why were the last three runs slower?” Metrics and comparisons | [gradlelens-analyze](.agents/skills/gradlelens-analyze/SKILL.md) |
+| SwiftUI screens, investigation flow and accessibility | [gradlelens-design](.agents/skills/gradlelens-design/SKILL.md) |
+| Setup, discovery, upgrades, recovery and contributor tools | [gradlelens-dx](.agents/skills/gradlelens-dx/SKILL.md) |
+| Tests, controls, independent review and release evidence | [gradlelens-verify](.agents/skills/gradlelens-verify/SKILL.md) |
+| Divide a milestone, assign ownership or integrate parallel work | [gradlelens-coordinate](.agents/skills/gradlelens-coordinate/SKILL.md) |
+
+For parallel work, give each writer a disjoint scope and one person responsibility for
+integration. A worker delivers its assigned slice, even when another item comes first in
+the roadmap. Report blockers to the coordinator. Preserve others' changes. Planning never
+implies permission to launch workers, publish changes or replace the installed helper.
+See [usage and evaluation examples](docs/AGENT_WORKFLOWS.md).
+
 ## Commands
 
 - Build (debug): `swift build`
@@ -21,10 +50,11 @@ strict concurrency. SwiftUI-first. Swift Package Manager layout. No network, no 
 - Ad-hoc release build: `bash Scripts/release.sh`
 - Install local Gradle capture init script: `Scripts/install-capture.sh`
 
-The only hard gate is the Swift 6 compiler in strict concurrency mode (`swift build`) — there is no
-lint gate. Formatting via `Scripts/format.sh` (toolchain `swift format`, config `.swift-format`) is
-available but optional and not enforced by CI. Always ensure `swift build` and `swift test` pass
-before finishing a task.
+Always ensure `swift build` and `swift test` pass for implementation work. Use
+`Scripts/verify.sh` for final verification. Capture and history changes also need
+`Scripts/test-capture.sh` and the relevant probes listed in the verification skill.
+Formatting via `Scripts/format.sh` is optional. A read-only investigation should report
+what it inspected and what remains unverified.
 
 ## Conventions
 

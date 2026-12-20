@@ -6,7 +6,7 @@ GradleLens has no accounts, telemetry, analytics, crash upload or server. The na
 
 - Opening a project reads Gradle scripts, wrapper properties and local reports. Manage projects previews the folders or Android Studio / IntelliJ recents you choose. Applying these sources enables periodic discovery while the app runs. You can stop each source and separately uncheck existing projects to pause them.
 - **Workspace now** reads metadata from the local Gradle build cache and invokes local Git for branch, commit, working-tree status and recent commit details. No fetch or push is requested.
-- **Inspect log or JUnit XML** reads the single file you choose into memory. The extracted summary may contain task and test names. The app discards this view when dismissed. It does not save the selected file or use it to change outcomes.
+- **Inspect log or JUnit XML** reads the single file you choose into memory. The summary may show task, suite, class and test names, durations, outcomes and retries. JUnit assertion messages, stack traces and test output are omitted. Configuration cache and dependency failure explanations show categories and line numbers, omitting property names, values, paths, dependency coordinates and repository locations from those messages. The app discards this view when dismissed. It does not save the selected file or use it to change outcomes.
 - **Copy command** puts a command with the helper path on the system clipboard. **Reveal** opens Finder.
 
 ## Capture is optional

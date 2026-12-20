@@ -1,0 +1,4 @@
+interface:
+  display_name: "GradleLens · Developer experience"
+  short_description: "Improve setup, recovery and contributor workflows"
+  default_prompt: "Use $gradlelens-dx. Check how a developer installs, pauses, updates and removes capture in an isolated home."

@@ -1,0 +1,121 @@
+# GradleLens roadmap
+
+**Goal** — After a slow or failed Gradle build, a developer can open GradleLens on their Mac, see what changed, inspect the evidence and decide what to try next.
+
+**Next up — 1.3.** Version the report contract. Preserve the distinction between missing observations and measured empty results. Each checkbox describes a reviewable change with a way to verify it. Work down a section in order unless a dependency says otherwise. Link the evidence when checking off an item.
+
+**No project changes.** Automatic capture must work without editing settings, build scripts, version catalogs or other tracked files. Keep the optional user-home init script and one-off launcher. A compiled collector, if justified, must ship locally and load through the same entry point.
+
+| Order | Milestone | First useful result |
+| --- | --- | --- |
+| 1 | [Capture engine](#1-capture-engine) | See exactly what a run recorded and whether the data is complete. |
+| 2 | [Cache and inputs](#2-cache-and-inputs) | Explain why a previously reused task ran again. |
+| 3 | [Performance](#3-performance) | Locate a slowdown before, during or outside task execution. |
+| 4 | [Tests and failures](#4-tests-and-failures) | Open a failure at the relevant test or source location. |
+| 5 | [Dependencies](#5-dependencies) | Trace a changed library to the module that pulled it in. |
+| 6 | [Sharing and local tools](#6-sharing-and-local-tools) | Share a reviewed subset of a run or query it locally. |
+
+## What we have today
+
+Project discovery, project inclusion controls, local history, task timelines, matched comparisons, regression analysis and P50/P90/P99 trends already work. The [README](README.md) describes the current experience. The [original review](docs/REVIEW_AND_ROADMAP.md) records the earlier design and its failure cases.
+
+| Evidence | What it tells us | Where the evidence ends |
+| --- | --- | --- |
+| Automatic capture | Observed task span, outcomes, selected execution reasons and build work result | Client elapsed time and final exit status require the launcher. |
+| Traced launcher runs | Filtered project property names, script fingerprints and references | Both runs need tracing. A changed script alone cannot establish why a task ran. |
+| Gradle HTML profiles | Phase totals and selected configuration timings | A profile and a capture can describe the same invocation. Time proximity alone cannot establish identity. |
+| Manually opened console or JUnit files | Configuration cache results and reasons, selected diagnostics, searchable test rows, timings and explicit retries | No durable link to a run or individual test history. |
+| Workspace now | Current checkout, project structure and cache inventory | These can differ from the state at build time. |
+
+## 1. Capture engine
+
+- [x] **1.1 Measure the current helper.** [Baseline and proposed budget](docs/CAPTURE_BASELINE.md) for three Gradle versions. Repeat with `Scripts/test-capture.sh --benchmark` to compare absent, included and excluded modes.
+- [x] **1.2 Map available evidence.** [Public API experiments](docs/CAPTURE_BASELINE.md) cover lifecycle boundaries, cache decisions, test events, configuration work and dependency resolution on all three versions in the test matrix.
+  - [x] **1.2a** Check the configured start time, task edges and cache flags on first execution, reuse and restoration. [Probe results](docs/CAPTURE_BASELINE.md#public-api-probe)
+  - [x] **1.2b** Verify configuration intervals and invalidation reasons across reuse. [Results from 33 builds](docs/CAPTURE_BASELINE.md#configuration-timing-and-invalidation) and [console inspection](docs/GETTING_STARTED.md#check-configuration-cache-reuse).
+  - [x] **1.2c** Verify live test events, retries and failures against [TestLab](Examples/TestLab). [Probe results](docs/CAPTURE_BASELINE.md#test-executions-and-retries) and [JUnit inspection](docs/GETTING_STARTED.md#inspect-test-results).
+  - [x] **1.2d** Observe local resolution without resolving unused configurations. [DependencyLab](Examples/DependencyLab) and [results from 60 builds](docs/CAPTURE_BASELINE.md#dependency-resolution).
+- [ ] **1.3 Version the report contract.** Document run identity, source, time units and the distinction between missing, disabled, partial and observed data. Add fixtures that decode today's schema v2, preserve older history and reject unsupported versions visibly. The engine release number and schema version evolve independently.
+- [ ] **1.4 Decide how to package the collector.** Compare the existing script with a minimal bootstrap loading a local JAR in the lab. Focus on the measured first-run cost for excluded and included projects. Preserve report parity, configuration-cache reuse and exits. Adopt a JAR only for a demonstrated performance or maintenance benefit. Packaging alone does not unlock additional events.
+- [ ] **1.5 Protect invocation identity.** Exercise concurrent runs, configuration-cache reuse, composite builds, cancellation and unwritable destinations. Verify unique reports, no double counting of included builds, no false success and unchanged Gradle exits. Join launcher evidence only by verified identity.
+- [ ] **1.6 Migrate local history.** Persist new evidence transactionally, update the index stamp when normalization changes and test reimport after source cleanup. Opening an older database twice must preserve saved runs without duplicates.
+- [ ] **1.7 Ship installation and recovery.** Test the chosen packaging offline for fresh install, recognized upgrade, interrupted update, rollback and removal in a temporary Gradle home. Preserve project choices and unrelated init scripts. Explain conflicts before replacing anything.
+- [ ] **1.8 Surface capture coverage.** In Capture health and run detail, show collector version, timing source and missing evidence with one relevant recovery action. Replay automatic, launcher, partial and legacy reports and verify the labels.
+
+**Review** — Run the same project from Terminal and an IDE with the app closed. Reopen it and verify each captured invocation appears once, an excluded project produced no report and unsupported data is explained. Compare the shipped collector against 1.1.
+
+## 2. Cache and inputs
+
+Start 2.1 with existing reports. New fields depend on the probes and report contract in 1.2–1.3.
+
+- [ ] **2.1 Explain a reuse change.** Show previous and current task outcomes beside Gradle's execution reason. In the existing Diagnosis fixture, distinguish a reported input change from an option that merely coincides with the slowdown.
+- [ ] **2.2 Measure cache eligibility.** Collect cacheable, disabled, ineligible and unknown states where supported. Show reasons per task. Verify that an up-to-date task never counts as a cache hit and an execution alone never proves a miss.
+- [ ] **2.3 Compare inputs.** Start with one controlled input property, then one changed file. Offer opt-in fingerprints only where supported and safe. Test a change, a revert and a run missing trace data. Distinguish Gradle's own execution history from the user's selected A/B pair.
+- [ ] **2.4 Inspect cache operations.** Probe key changes, local and remote lookups, hits, misses, stores and durations. Use recorded fixtures for remote cases. Only link a reused output to an earlier run when its origin is verifiable.
+- [ ] **2.5 Add cache trends.** Show reuse separately from hits divided by observed hits plus misses. Display coverage and sample count. Add an estimated work saving only with a comparable execution baseline and label its uncertainty. Parallel task savings cannot be added up as elapsed time saved.
+
+**Review** — Build, repeat unchanged, clean outputs, restore from cache, change one input and repeat. Point to the first task that lost reuse, the supporting evidence and the next check. Repeat without tracing to verify the explanation becomes less specific.
+
+## 3. Performance
+
+Use the timing contract from 1.3. Environment comparison and resource sampling can proceed independently of detailed configuration profiling.
+
+- [ ] **3.1 Account for elapsed time.** Align measured lifecycle boundaries with the task timeline. Keep client time, task span and cumulative work separate. Inject a delay before task execution and verify it stays outside task work. Label unexplained intervals.
+- [ ] **3.2 Diagnose configuration-cache reuse.** Distinguish enabled, stored, reused, invalidated and unknown. Run twice, then change one tracked configuration input. Show an invalidation reason only when recorded.
+- [ ] **3.3 Attribute configuration costs.** Start with project timings. Probe script, plugin and lifecycle callback timings separately. Introduce one slow convention plugin and verify nested costs do not inflate totals.
+- [ ] **3.4 Compare environments.** Capture an allowlist of OS, architecture, Gradle, JDK, heap settings, workers, parallelism and daemon age or reuse. Change one flag at a time. Highlight observed differences and exclude raw JVM arguments and arbitrary environment variables.
+- [ ] **3.5 Add a synchronized resource timeline.** Start with CPU and memory. Mark process scope, sampling interval and gaps. Verify against a controlled workload and show missing samples when the app was closed.
+- [ ] **3.6 Extend resource coverage.** Evaluate GC time, disk and network activity, memory pressure and thermal state individually. Keep machine-wide pressure separate from daemon activity. Recheck overhead with sampling enabled.
+- [ ] **3.7 Explain lost parallelism.** Overlay observed task overlap and verified ordering edges. Use the serialized Diagnosis scenario to distinguish slower work from work that stopped overlapping. Require a complete dependency graph before claiming a critical path.
+
+**Review** — Present three runs with similar elapsed regressions caused by slow configuration, longer task execution and serialized tasks. A reviewer should be able to distinguish them without reading the fixture source.
+
+## 4. Tests and failures
+
+Start with structured outcomes under 1.3. Collecting raw text is a separate privacy decision.
+
+- [ ] **4.1 Capture one test task.** Associate task, suite, test case, attempt, duration and outcome with a run. Verify passing, failing, skipped and repeated cases. Prevent stale JUnit files from attaching to a later run.
+- [ ] **4.2 Build the test explorer.** Open a failed run directly at its failures. Filter by module, suite or outcome and sort by duration. Verify duplicate method names in separate modules stay distinct.
+- [ ] **4.3 Track test history.** Add duration percentiles, failure counts and links to individual attempts. Distinguish a failure followed by a successful retry in one run from inconsistent results across different runs.
+- [ ] **4.4 Group failures.** Capture structured failure categories and safe source locations. Group recurring failures, show first seen and compare with the last matching success. Test compilation, configuration, task selection and test failures separately.
+- [ ] **4.5 Add source navigation.** Open a verified project-relative file and line in the user's IDE. Test renamed, changed, missing and out-of-project files. Fall back to location text when verification fails.
+- [ ] **4.6 Offer private diagnostics.** Add separate opt-in controls for console output, assertions and stack traces. Preview redaction and retention, bound size and support removal. Verify seeded secrets stay out of reports, SQLite and exports before enabling searchable line links.
+
+**Review** — Start at a failed run, identify the failing test or compiler location and find the last matching success. Repeat with raw text disabled. Core failure navigation should still work.
+
+## 5. Dependencies
+
+Use the resolution probe from 1.2. Only observe configurations the build actually resolves. The collector must never trigger additional resolution or downloads.
+
+- [ ] **5.1 Capture a resolved graph.** Integrate the tested [DependencyLab](Examples/DependencyLab) approach into optional capture and history. Preserve requested and selected versions per configuration, conflicts and unresolved requests. Keep missing observations distinct from empty graphs when the configuration cache is reused.
+- [ ] **5.2 Explore dependency paths.** Search a captured graph and follow a library back to its requesting modules. Show selection reasons and conflicts when available. Test multiple paths to the same component.
+- [ ] **5.3 Compare graphs.** Change one direct version that also changes a transitive dependency. Show additions, removals and version changes by configuration. Missing graph coverage must never appear as mass removals.
+- [ ] **5.4 Profile resolution.** Separate configuration-time and execution-time resolution when measured. Test both paths and prevent double counting in the phase breakdown.
+- [ ] **5.5 Investigate repository delays.** Probe request counts, durations, failures and transfer sizes. Use sanitized offline replay data for network scenarios. Exclude credentials, query strings and private repository addresses by default.
+
+**Review** — From a slower run, identify the changed transitive library and the direct dependency that introduced it. Explain separately whether any download delay was observed.
+
+## 6. Sharing and local tools
+
+Build on stable run identities and the privacy controls from 4.6. Keep the normal app usable offline without configuring an integration.
+
+- [ ] **6.1 Add searchable context.** Support local tags, approved custom fields and build triggers. Filter runs and comparisons by tag. Verify unknown trigger types remain unknown.
+- [ ] **6.2 Add local deep links.** Reopen a specific run, comparison, task, test or permitted console range. Handle forgotten projects and expired evidence without launching a build or opening arbitrary paths.
+- [ ] **6.3 Export a portable scan.** Preview exactly what will leave the history store. Default to a sanitized selection. Round-trip a run and comparison on another Mac without requiring the original checkout.
+- [ ] **6.4 Isolate imported scans.** Validate version and size, reject malformed content and keep shared reports outside local baselines. Opening a scan must never execute code or silently access local files.
+- [ ] **6.5 Prototype read-only MCP access.** Offer an opt-in local process with explicit project scope. Start with listing runs, comparing two builds and querying test outcomes. Explain what a connected client can receive. Verify revocation, denied projects and exclusion of private diagnostics.
+
+**Review** — Share a comparison with a teammate using a file, then reproduce the same findings through a scoped local query. Confirm that neither path exposes unselected projects.
+
+## How we decide a milestone is ready
+
+- **Correctness.** Run [the Swift checks](Scripts/verify.sh). For capture or history changes, extend [the real Gradle suite](Scripts/test-capture.sh) and run the [CI matrix](.github/workflows/build.yml). Test both a known change and an unchanged control. Keep an example with missing data.
+- **Measurement.** Record the source, units, scope and availability of each metric. Follow the [Trends guide](docs/TRENDS.md) for matching, sample sizes and percentiles. Keep estimates visually distinct from observations. If a probe fails, document the limitation and ship the supported subset.
+- **User experience.** Add a short scenario to the [review checklist](docs/REVIEW_CHECKLIST.md). Start from Overview or a trend spike, reveal evidence on demand and preserve the way back. Aim for a correct first diagnosis within 30 seconds. Check keyboard navigation, VoiceOver and light and dark appearances.
+- **Privacy and reliability.** Follow the [design principles](docs/PRINCIPLES.md), update [privacy disclosures](PRIVACY.md) and rerun the overhead comparison. No telemetry, required project edits or automatic Gradle launches. A collector failure must leave the build outcome unchanged.
+
+## Scope and references
+
+Keep the focus on Gradle developers using a Mac. Hosted scan URLs, organization-wide CI analytics, operating a remote cache, distributed or predictive test execution and support for other build systems are outside these milestones. Revisit them only if the product direction changes.
+
+The [Build Scan overview](https://develocity.ai/product/build-scan/) and [Gradle feature guide](https://docs.develocity.ai/gradle/4.6/getting-started/) informed the feature list. The [capture experiments](docs/CAPTURE_EXPERIMENTS.md) document earlier local findings worth retesting when instrumentation changes.
