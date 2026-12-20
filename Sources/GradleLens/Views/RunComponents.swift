@@ -50,6 +50,9 @@ struct TaskInspector: View {
                 if let offset = task.startOffset { Text("Start +\(DurationFormat.display(offset))") }
             }
             if let detail = task.explanation { Text(detail) }
+            if let names = task.changedInputs, !names.isEmpty {
+                Text("Gradle reported changed inputs · " + names.joined(separator: ", ")).textSelection(.enabled)
+            }
             if let incremental = task.incremental, task.result == .executed {
                 Text(incremental ? "Incremental execution" : "Non-incremental execution").foregroundStyle(.secondary)
             }

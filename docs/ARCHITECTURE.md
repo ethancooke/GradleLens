@@ -112,3 +112,11 @@ project trees the user opens, without a network entitlement.
 - Configuration-cache / build-operation traces as additional local artifacts.
 - Extra library targets beside `GradleLensCore` if a subsystem grows; keep them
   UI-agnostic.
+
+### Optional script tracing
+
+The current schema adds optional task input names to task snapshots. The launcher accepts `--explain` before the Gradle executable. It stages filtered command-line property names per invocation so configuration-cache reuse cannot replay a previous invocation's names. The collector reads them at close. The data supports investigation and does not partition performance cohorts. Ordinary captures and older reports can lack this evidence.
+
+Tracing fingerprints conventional root settings and root or module build scripts on disk at completion. Module candidates come from task paths, up to 32 directories including the root. Each regular script is limited to 256 KiB with a combined 1 MiB budget. A best-effort scanner extracts up to 128 literal property and ordering references per script. It does not parse the full language or execute the script. Rule comparisons count occurrences of a method and target, ignoring line moves. A changed fingerprint alone is evidence of different file contents. A reference cannot prove which conditions ran or whether the file changed during execution.
+
+Only **View source** reads nearby lines for display. It requires a conventional in-project path and a matching SHA-256 fingerprint. The SQLite snapshots contain metadata only. See [privacy](../PRIVACY.md) for the collected fields.

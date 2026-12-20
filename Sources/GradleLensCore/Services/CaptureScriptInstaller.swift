@@ -70,6 +70,16 @@ public struct CaptureScriptInstaller: Sendable {
             .appendingPathComponent("gradlelens/projects-v1.txt")
     }
 
+    public func includesProject(_ path: String) -> Bool {
+        guard let resolved = realpath(path, nil) else { return false }
+        defer { free(resolved) }
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: scopeURL.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let contents = try? String(contentsOf: scopeURL, encoding: .utf8) else { return false }
+        let lines = contents.split(separator: "\n", omittingEmptySubsequences: false)
+        return lines.first == "# GradleLens included projects v1" && lines.dropFirst().contains(Substring(String(cString: resolved)))
+    }
+
     public func syncIncludedProjects(_ paths: [String]) throws {
         let marker = "# GradleLens included projects v1\n"
         // Match Java File.canonicalPath, including the /private prefix stripped by Foundation.

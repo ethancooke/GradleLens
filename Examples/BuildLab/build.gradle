@@ -33,3 +33,25 @@ tasks.register("verifyShop") {
 tasks.register("clean", Delete) {
     delete layout.buildDirectory, project(":catalog").layout.buildDirectory, project(":checkout").layout.buildDirectory
 }
+
+subprojects {
+    if (providers.gradleProperty("serialized").isPresent() && project.name == "checkout") {
+        tasks.named("render") { mustRunAfter(":catalog:validateSection") }
+    }
+    tasks.register("validateSection") {
+        dependsOn("render")
+        def slow = providers.gradleProperty("serialized").isPresent()
+        def checkout = project.name == "checkout"
+        doLast {
+            Thread.sleep(slow && checkout ? 2200 : 650)
+        }
+    }
+}
+
+tasks.register("checkStore") {
+    dependsOn(":catalog:validateSection", ":checkout:validateSection")
+    def reject = providers.gradleProperty("rejectOrder")
+    doLast {
+        if (reject.isPresent()) throw new GradleException("Store validation failed")
+    }
+}

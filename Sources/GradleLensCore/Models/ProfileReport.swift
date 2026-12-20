@@ -102,6 +102,7 @@ public struct ProfileTask: Sendable, Codable, Hashable, Identifiable {
     public let startOffset: TimeInterval?
     public let reasons: [String]
     public let incremental: Bool?
+    public let changedInputs: [String]?
 
     public init(
         path: String,
@@ -110,7 +111,8 @@ public struct ProfileTask: Sendable, Codable, Hashable, Identifiable {
         rawResult: String = "",
         startOffset: TimeInterval? = nil,
         reasons: [String] = [],
-        incremental: Bool? = nil
+        incremental: Bool? = nil,
+        changedInputs: [String]? = nil
     ) {
         self.path = path
         self.duration = duration
@@ -119,6 +121,7 @@ public struct ProfileTask: Sendable, Codable, Hashable, Identifiable {
         self.startOffset = startOffset
         self.reasons = reasons
         self.incremental = incremental
+        self.changedInputs = changedInputs
     }
 }
 
@@ -135,6 +138,7 @@ public struct ProfileReport: Sendable, Codable, Hashable {
     public let declaredOutcome: BuildOutcome?
     public let hasStartOffsets: Bool
     public let generator: String?
+    public let trace: BuildTrace?
 
     public init(
         sourcePath: String,
@@ -147,7 +151,8 @@ public struct ProfileReport: Sendable, Codable, Hashable {
         projectTotals: [NamedDuration],
         tasks: [ProfileTask],
         declaredOutcome: BuildOutcome? = nil,
-        generator: String? = nil
+        generator: String? = nil,
+        trace: BuildTrace? = nil
     ) {
         self.sourcePath = sourcePath
         self.startedAt = startedAt
@@ -160,6 +165,7 @@ public struct ProfileReport: Sendable, Codable, Hashable {
         self.tasks = tasks
         self.declaredOutcome = declaredOutcome
         self.generator = generator
+        self.trace = trace
         self.hasStartOffsets = tasks.contains { $0.startOffset != nil }
     }
 

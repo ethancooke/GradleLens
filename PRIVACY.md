@@ -17,6 +17,14 @@ The installed helper reads the included project paths from `$GRADLE_USER_HOME/gr
 
 New records live in `<project>/.gradle/gradlelens/runs/`. They include run IDs, times, task names and paths, outcomes, categorized reasons, exclusions, selected options, working directory relative to the root, Gradle and JVM versions, failure class, and available Git branch and revision. The launcher adds client timestamps, exit code and selected explicit flags. It does not save raw terminal streams, arbitrary property values, stack traces or exception messages. Task, test, branch and project names can themselves be sensitive. Old JSON and HTML may contain more information. Keep generated folders out of version control and review files before sharing them.
 
+## Input and script tracing
+
+The helper extracts up to 16 filtered task input names from recognized English Gradle change reasons. It discards raw reason text, property values and input file paths. Input and task names can be sensitive. Name filters reduce exposure and cannot guarantee redaction of every sensitive identifier.
+
+The optional **Trace project properties and build scripts** checkbox adds `--explain` to one launcher command. It stages filtered `-P` and `--project-prop` names in the private session directory, then removes the staging file after Gradle exits. Interrupted invocations may leave staging files. The report and SQLite snapshot retain these names, relative script paths, file fingerprints, and filtered literal property and task rule references with line numbers. There are no individual value fingerprints. Whole-file fingerprints can reveal that two files have identical contents. Normal Gradle console output, logs and Gradle's own caches are outside this policy.
+
+**View source** shows nearby lines from a matching local script in memory only. No script text is copied to the report or index. Close the preview before screen sharing.
+
 ## Retention
 
 - The normal index at `~/Library/Application Support/GradleLens/history.sqlite` stores discovery choices, watched folders, excluded paths, project and source paths, run summaries and normalized task and phase details. SQLite may create adjacent WAL and shared memory files. This is ordinary local storage with no application-level encryption or automatic expiry. OS backups and sync rules can apply.

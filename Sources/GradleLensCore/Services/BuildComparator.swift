@@ -55,6 +55,8 @@ public struct BuildComparison: Sendable, Hashable {
     public let baseline: BuildRecord
     public let candidate: BuildRecord
     public var hasTaskEvidence = false
+    public var traceFindings: [TraceFinding] = []
+    public var elapsedChange: ElapsedChange?
     public var canCompareDuration: Bool {
         baseline.eligible && candidate.eligible && baseline.differences(from: candidate).isEmpty
     }
@@ -144,6 +146,8 @@ public struct BuildComparator: Sendable {
             cacheFlips: flips
         )
         result.hasTaskEvidence = valid
+        result.traceFindings = TraceFinding.compare(baseline, candidate)
+        result.elapsedChange = ElapsedChange(baseline: baseline, candidate: candidate)
         return result
     }
 }

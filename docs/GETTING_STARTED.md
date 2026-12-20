@@ -4,7 +4,22 @@ GradleLens is a local developer tool for Apple Silicon Macs on macOS 14 or later
 
 ## Try the review project
 
-With Xcode 26+, JDK 21 and an installed Gradle 9.7.0, 9.7.1 or 9.8.2, run `Scripts/test-capture.sh` from this checkout. It uses a fresh working copy and Gradle home. Follow the printed launch command and [review checklist](REVIEW_CHECKLIST.md). Three failures are intentional. The demo works without installing a helper in your home.
+With Xcode 26+, JDK 21 and an installed Gradle 9.7.0, 9.7.1 or 9.8.2, run `Scripts/test-capture.sh` from this checkout. It uses a fresh working copy and Gradle home. Follow the printed launch command and [review checklist](REVIEW_CHECKLIST.md). The script prints launch commands for BuildLab, Diagnosis, Isolate and RuleChange. Three failures in BuildLab and two in Diagnosis are intentional. The demo works without installing a helper in your home.
+
+## Check a project at a glance
+
+Open **Overview** to review recent outcomes, compare a command with earlier successes and follow a finding to the task history. The [insights guide](TRENDS.md#how-insights-work) explains the baseline and alert thresholds.
+
+Choose **Capture health** to review the helper path, project inclusion, latest report, measurement source, Gradle and JDK, import problems and total local index size. **Check again** refreshes the evidence without running Gradle. A configured helper can still miss builds using a different Gradle home. A task-only report can come from a manually supplied init script. The configuration cache option alone cannot prove a cache hit.
+
+## Trace a change
+
+1. Select **Capture a run** and check **Trace project properties and build scripts**. Copy the command and use it in the project root. From a checkout, the equivalent invocation is `/bin/zsh -f /path/to/GradleLens/Sources/GradleLensCore/Resources/gradlelens-run.zsh --explain ./gradlew build`.
+2. Capture both runs with the option enabled. Use a trusted checkout, keep the tasks and options fixed and vary one input at a time. Return to **Overview** or select the later run and **Compare with previous match**.
+3. Look under **Inputs and build scripts** for added or omitted command-line property names, changes in script fingerprints and literal rule references. **View source** reads the local file on demand and checks its fingerprint first. Source previews can contain private text.
+4. In **Run evidence**, confirm which property names and how many script fingerprints were collected. Ordinary builds with the updated helper can also report named task inputs. Project option and script tracing requires the optional launcher switch. If you already installed an older helper, choose **Update helper** in Settings.
+
+Gradle's changed-input reason describes its execution history for that task. An input named `edition` and a project option named `edition` may be related. Check the build logic to confirm. Command-line presence cannot establish the effective value or show a change between two values. External plugins, indirect references, comments, custom module directories and files beyond the scan limits can make script matches incomplete or misleading. See [privacy and retention](../PRIVACY.md).
 
 ## Set up automatic discovery
 

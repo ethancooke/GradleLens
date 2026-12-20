@@ -18,6 +18,9 @@ struct BuildDetailView: View {
                         }
                         header(detail.record)
                         evidence(detail.record)
+                        if detail.record.eligible {
+                            RunDiagnosis(viewModel: viewModel, record: detail.record)
+                        }
                         if let change = viewModel.recentChange, change.canCompareDuration, change.hasTaskEvidence {
                             highlights(change)
                         }
@@ -227,6 +230,16 @@ struct BuildDetailView: View {
             if let jdk = row.context.jdk { LabeledContent("JDK", value: jdk) }
             if let workers = row.context.workers { LabeledContent("Worker limit", value: String(workers)) }
             if let exit = row.context.exitCode { LabeledContent("Client exit code", value: String(exit)) }
+            if let trace = viewModel.selectedDetail?.report?.trace {
+                LabeledContent("Script fingerprints", value: trace.scripts.count.formatted())
+                LabeledContent("Recorded project options", value: trace.properties.isEmpty ? "None" :
+                    trace.properties.map { "-P" + $0 }.joined(separator: ", "))
+                Text("Only filtered command-line names are recorded. Property values and script contents are omitted.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if row.context.schema == 3 || row.context.schema == 2 {
+                Text("No script trace. To compare options and script references, enable tracing in Capture a run for both builds.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if !row.context.directory.isEmpty { LabeledContent("Working directory", value: row.context.directory) }
             if let branch = row.gitBranch { LabeledContent("Branch at capture", value: branch) }
             if let commit = row.gitCommit { LabeledContent("Commit", value: String(commit.prefix(12))) }
@@ -250,6 +263,29 @@ struct BuildDetailView: View {
                     LabeledContent(item.name, value: DurationFormat.display(item.duration))
                 }
             }
+        }
+    }
+}
+
+private struct RunDiagnosis: View {
+    let viewModel: AppViewModel
+    let record: BuildRecord
+    @State private var insights: BuildInsights?
+    @State private var issue: String?
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            if let insights {
+                BuildInsightsView(insights: insights, viewModel: viewModel, overview: false)
+            } else if let issue { Text(issue).foregroundStyle(.red) }
+            else { ProgressView().controlSize(.small) }
+        }
+        .task(id: viewModel.builds) {
+            issue = nil
+            do {
+                let result = try await viewModel.insights(for: record)
+                if !Task.isCancelled { insights = result }
+            } catch { if !Task.isCancelled { issue = error.localizedDescription } }
         }
     }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct CaptureOnboardingView: View {
     var viewModel: AppViewModel
+    @State private var trace = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -14,7 +15,10 @@ struct CaptureOnboardingView: View {
             }
             if let launcher = CaptureScriptInstaller.launcherURL {
                 let quoted = launcher.path.replacingOccurrences(of: "'", with: "'\\''")
-                let command = "/bin/zsh -f '\(quoted)' ./gradlew build"
+                let command = "/bin/zsh -f '\(quoted)' " + (trace ? "--explain " : "") + "./gradlew build"
+                Toggle("Trace project properties and build scripts", isOn: $trace)
+                Text("Optional for this command. Records filtered -P names, script fingerprints, line numbers and literal rule references. Property values and source text stay out of the report. Use it for both runs.")
+                    .font(.callout).foregroundStyle(.secondary)
                 Text(command).font(.body.monospaced()).textSelection(.enabled).padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
                 Button("Copy command") {
@@ -24,7 +28,7 @@ struct CaptureOnboardingView: View {
             } else {
                 Text("Bundled helper missing. Reinstall GradleLens or use HTML profiles.").foregroundStyle(.orange)
             }
-            Text("The launcher measures client elapsed time and exit status. The helper saves task timing, results, reason categories, Gradle and JVM settings, and available Git refs in .gradle/gradlelens/runs. It does not copy terminal output. Tested with Gradle 9.7.0, 9.7.1 and 9.8.2.")
+            Text("The launcher measures client elapsed time and exit status. The helper saves task timing, results, reason categories, filtered input names, Gradle and JVM settings, and available Git refs in .gradle/gradlelens/runs. It does not copy terminal output. Tested with Gradle 9.7.0, 9.7.1 and 9.8.2.")
             Text("Open the project or return to GradleLens to import the results. Without the helper, ./gradlew --profile build provides a limited timing report.")
             if let last = viewModel.builds.first(where: { ($0.context.schema ?? 0) >= 2 }) {
                 Label("Last capture · \(last.startedAt.formatted())", systemImage: "checkmark.circle").foregroundStyle(.secondary)

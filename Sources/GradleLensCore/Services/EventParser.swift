@@ -20,6 +20,8 @@ struct EventParser {
         let directory, gradle, jdk: String
         let partial: Bool
         let scriptFailed: Bool?
+        let projectProperties: [String]?
+        let scripts: [BuildTrace.Script]?
         let tasks: [Row]
     }
     private struct Row: Decodable {
@@ -28,6 +30,7 @@ struct EventParser {
         let result: TaskResult
         let incremental: Bool?
         let reasons: [String]
+        let changedInputs: [String]?
     }
 
     func parse(_ data: Data, path: String, project: String) throws -> BuildDetail {
@@ -65,7 +68,8 @@ struct EventParser {
         let tasks = event.tasks.map { row in
             ProfileTask(path: row.path, duration: Double(row.endMs - row.startMs) / 1000,
                         result: row.result, startOffset: Double(row.startMs - start) / 1000,
-                        reasons: row.reasons, incremental: row.incremental)
+                        reasons: row.reasons, incremental: row.incremental,
+                        changedInputs: row.changedInputs?.prefix(16).filter(BuildTrace.safeName))
         }
         let basis: TimingBasis = client != nil ? .client : tasks.isEmpty ? .unavailable : .span
         var context = RunContext(basis: basis)
@@ -105,7 +109,8 @@ struct EventParser {
                                     loadingProjects: 0, configuringProjects: 0, artifactTransforms: 0,
                                     taskExecution: 0, available: []),
             configuration: [], dependencyResolution: [], artifactTransforms: [], projectTotals: [],
-            tasks: tasks, declaredOutcome: outcome
+            tasks: tasks, declaredOutcome: outcome,
+            trace: BuildTrace(properties: event.projectProperties, scripts: event.scripts)
         )
         return BuildDetail(record: record, report: report)
     }

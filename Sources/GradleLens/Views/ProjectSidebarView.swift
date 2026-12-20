@@ -4,6 +4,11 @@ import SwiftUI
 struct ProjectSidebarView: View {
     @Bindable var viewModel: AppViewModel
 
+    private func displayName(_ project: GradleProject) -> String {
+        let folder = project.rootURL.lastPathComponent
+        return viewModel.reviewMode && folder != project.name ? "\(folder) (\(project.name))" : project.name
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Menu {
@@ -16,7 +21,7 @@ struct ProjectSidebarView: View {
                     Button {
                         Task { await viewModel.selectProject(project.id) }
                     } label: {
-                        Text("\(viewModel.unreadProjects.contains(project.id) ? "New runs · " : "")\(project.name) · \(PathFormat.abbreviatingHome(project.rootPath))")
+                        Text("\(viewModel.unreadProjects.contains(project.id) ? "New runs · " : "")\(displayName(project)) · \(PathFormat.abbreviatingHome(project.rootPath))")
                     }
                 }
                 if let project = viewModel.selectedProject {
@@ -25,7 +30,7 @@ struct ProjectSidebarView: View {
                     Button("Forget project…", role: .destructive) { viewModel.pendingRemoval = project.id }
                 }
             } label: {
-                Label(viewModel.selectedProject?.name ?? "Open a project", systemImage: "folder")
+                Label(viewModel.selectedProject.map(displayName) ?? "Open a project", systemImage: "folder")
                     .font(.headline).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -52,11 +57,12 @@ struct ProjectSidebarView: View {
                 Label("Archived · project missing", systemImage: "externaldrive.badge.questionmark").font(.caption)
             }
             Picker("View", selection: Binding(
-                get: { viewModel.showingTrends },
-                set: { if $0 { viewModel.showTrends() } else { viewModel.showingTrends = false } }
+                get: { viewModel.section },
+                set: { viewModel.showSection($0) }
             )) {
-                Text("Runs").tag(false)
-                Text("Trends").tag(true)
+                Text("Overview").tag(AppViewModel.Section.overview)
+                Text("Runs").tag(AppViewModel.Section.runs)
+                Text("Trends").tag(AppViewModel.Section.trends)
             }
             .labelsHidden().pickerStyle(.segmented)
         }

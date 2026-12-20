@@ -6,9 +6,30 @@
 
 Run `Scripts/test-capture.sh` from the repository root on an Apple Silicon Mac with Xcode 26+, JDK 21 and an installed Gradle. Set `GRADLE_BIN` to the absolute path of a Gradle executable if it is not on PATH. The script uses `JAVA_HOME` if set, then tries Android Studio's JBR. The local matrix covers Gradle 9.7.0, 9.7.1 and 9.8.2.
 
-The script copies [BuildLab](../Examples/BuildLab/build.gradle) to a fresh `.build/lab.XXXXXX/BuildLab`, runs Gradle offline, checks each exit and replays the evidence through Swift. Three red Gradle outcomes are deliberate. Wait for all four BuildLab tests to pass. Use the **launch command printed at the end**. It includes `--review` for an in-memory history and disables helper changes. You can reuse that same folder across launches. No global installation is needed.
+The script copies [BuildLab](../Examples/BuildLab/build.gradle) to a fresh `.build/lab.XXXXXX/BuildLab`, runs Gradle offline, checks each exit and replays the evidence through Swift. The three failures in BuildLab and two in the sibling Diagnosis project are deliberate. Wait for the BuildLab tests to pass. The script prints a launch command for each project. Each includes `--review` for an in-memory history and disables helper changes. You can reuse that same folder across launches. No global installation is needed.
 
-## First five minutes
+## Diagnose a slowdown in 30 seconds
+
+Use the printed **Investigate slow builds** command to open Diagnosis. This is a real, controlled Gradle workload with artificial delays. Timings vary by machine.
+
+- [ ] Start a timer when Overview appears. Identify the slower task and the evidence for the slowdown before opening the source. Expect 12 reports for `checkStore`, two failures and ten successful timings.
+- [ ] The latest three matching successes should be slow. Open `:checkout:validateSection` to compare its roughly 2.2 seconds with earlier executions around 650ms. The fixture also serializes work that previously overlapped.
+- [ ] Check **Where the extra time went**. Look for slower checkout validation, two render tasks with changed inputs and validation tasks that stopped overlapping. Add the three signed changes and the smaller changes. They should match the net delta within rounding. Expand the remaining findings to inspect reuse. Reuse should fall from a median of 40% to 0%.
+- [ ] **Review baseline** should list seven earlier successful builds. **Compare with typical run** opens the real run closest to the median against the latest success. The immediately preceding success was already slow.
+- [ ] Return to **Overview**. Find **Recurring task failures** and inspect the latest failed `:checkStore`. The two failures should be absent from the timing baseline.
+- [ ] Open **Capture health**. Confirm review mode, the last client timing, Gradle and JDK versions and no import issues. Review mode leaves the installed helper alone.
+
+### Verify the cause against the source
+
+After reviewing the app, compare the [fixture invocation](../Scripts/test-capture.sh) and [task definitions](../Examples/BuildLab/build.gradle). The three slow runs use `-Pserialized`, which increases checkout validation from 650ms to 2,200ms and makes checkout rendering wait for catalog validation. Each run changes `-Pedition`, an input to both render tasks. The **Inputs and build scripts** panel should show `-Pserialized` on three of three slow runs and zero of seven baseline runs. Use **View source** to see the guard, ordering call and checkout delay. The changed task input should name `edition` for both render tasks. The actual values remain in the test harness.
+
+- [ ] Open **Isolate**. Compare the third chronological run with the second. Only `-Pserialized` was added. Both render tasks should still reuse outputs. Compare the fifth with the fourth. Both renders should report a changed `edition` while checkout validation stays near 650ms.
+- [ ] Open **RuleChange**. Compare the two runs. Look for an added `mustRunAfter` reference and verify the line. Swap A/B to see it as removed. A preview for the original version must be withheld if the file no longer matches.
+
+
+## First five minutes with BuildLab
+
+Use the first printed launch command for the original BuildLab project and choose **Runs**.
 
 Runs are listed newest first. Keep the default unfiltered order when counting rows. Exact times vary by machine.
 

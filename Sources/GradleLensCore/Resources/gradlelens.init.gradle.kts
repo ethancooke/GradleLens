@@ -51,6 +51,51 @@ abstract class GradleLensCollector : BuildService<GradleLensCollector.Params>, O
         else -> "Other execution reason"
     }
 
+    private val changedInput = Regex("""^(?:Value of input property|Input property|Input file property) '([A-Za-z_][A-Za-z0-9_.-]{0,79})' (?:has changed|file |has been added|has been removed)""", RegexOption.IGNORE_CASE)
+    private val sensitive = Regex("password|passwd|credential|token|secret|signing|private|key|authorization|auth|cookie|bearer", RegexOption.IGNORE_CASE)
+    private val propertyRead = Regex("""\b(gradleProperty|hasProperty|findProperty|property)\s*\(\s*["']([A-Za-z_][A-Za-z0-9_.-]{0,79})["']\s*\)""")
+    private val ordering = Regex("""\b(mustRunAfter|shouldRunAfter|dependsOn|finalizedBy)\s*\(\s*["'](:?[A-Za-z0-9_:-]{1,120})["']\s*\)""")
+
+    private fun scripts(root: File): List<Map<String, Any>> {
+        val base = root.toPath().toRealPath()
+        val directories = linkedSetOf("")
+        for (task in rows) {
+            val parts = task["path"].toString().removePrefix(":").split(':').dropLast(1)
+            if (parts.size in 1..8 && parts.all { it.matches(Regex("[A-Za-z0-9_-]{1,80}")) }) {
+                directories.add(parts.joinToString("/") + "/")
+            }
+            if (directories.size == 32) break
+        }
+        val names = listOf("settings.gradle", "settings.gradle.kts") + directories.flatMap { listOf(it + "build.gradle", it + "build.gradle.kts") }
+        var remaining = 1024 * 1024
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        return names.mapNotNull { name ->
+            runCatching {
+                val path = base.resolve(name)
+                if (!Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) || path.toRealPath() != path) return@runCatching null
+                val limit = minOf(remaining, 262144)
+                if (Files.size(path) > limit) return@runCatching null
+                val bytes = Files.newInputStream(path, java.nio.file.LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(limit + 1) }
+                if (bytes.size > limit) return@runCatching null
+                remaining -= bytes.size
+                val markers = mutableListOf<Map<String, Any>>()
+                String(bytes, Charsets.UTF_8).lineSequence().forEachIndexed { index, line ->
+                    if (markers.size < 128 && line.length <= 4096 && !line.trimStart().startsWith("//")) {
+                        for (pattern in listOf(propertyRead, ordering)) {
+                            for (match in pattern.findAll(line.substringBefore("//"))) {
+                                val (kind, value) = match.destructured
+                                if (markers.size < 128 && !sensitive.containsMatchIn(value)) {
+                                    markers.add(mapOf("kind" to kind, "name" to value, "line" to index + 1))
+                                }
+                            }
+                        }
+                    }
+                }
+                mapOf("file" to name, "sha256" to java.util.Base64.getEncoder().encodeToString(digest.digest(bytes)), "markers" to markers)
+            }.getOrNull()
+        }
+    }
+
     override fun onFinish(event: FinishEvent) {
         if (event !is TaskFinishEvent) return
         try {
@@ -66,11 +111,14 @@ abstract class GradleLensCollector : BuildService<GradleLensCollector.Params>, O
                 else -> "unknown"
             }
             val execution = r as? TaskExecutionResult
+            val reasons = execution?.executionReasons.orEmpty()
+            val inputs = reasons.mapNotNull { changedInput.find(it)?.groupValues?.get(1) }
+                .filterNot(sensitive::containsMatchIn).distinct().take(16)
             rows.add(mapOf(
                 "path" to event.descriptor.taskPath, "result" to status,
                 "startMs" to r.startTime, "endMs" to r.endTime,
                 "incremental" to execution?.isIncremental,
-                "reasons" to execution?.executionReasons?.map(::reason)?.distinct().orEmpty()
+                "reasons" to reasons.map(::reason).distinct(), "changedInputs" to inputs
             ))
         } catch (_: Exception) { incomplete = true }
     }
@@ -104,7 +152,16 @@ abstract class GradleLensCollector : BuildService<GradleLensCollector.Params>, O
                 (if (file != null && file.isFile && file.length() < 128) file.readText().trim() else head)
                     ?.takeIf { it.matches(Regex("[a-f0-9]{40,64}")) }
             }.getOrNull()
+            val trace = session?.let { File(it, "explain") }?.takeIf { it.isFile && it.length() <= 16384 }
+            val names = trace?.let {
+                runCatching {
+                    it.readLines().filter { key -> key.matches(Regex("[A-Za-z_][A-Za-z0-9_.-]{0,79}")) && !sensitive.containsMatchIn(key) }
+                        .distinct().sorted().takeIf { keys -> keys.size <= 128 }
+                }.getOrNull()
+            }
             val payload = mapOf(
+                "projectProperties" to names,
+                "scripts" to if (names != null) runCatching { scripts(root) }.getOrNull() else null,
                 "schemaVersion" to 2, "id" to id, "observedMs" to System.currentTimeMillis(),
                 "outcome" to outcome, "failure" to failure, "partial" to incomplete,
                 "scriptFailed" to scriptFailed,

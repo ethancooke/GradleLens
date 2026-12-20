@@ -48,10 +48,18 @@ Open **Manage projects** to find recent Android Studio or IntelliJ projects, wat
 | Task timings and outcomes from everyday IDE and terminal builds | Enable automatic capture in **Manage projects** and install the optional helper. GradleLens imports new reports while the app is open. |
 | Phase timings from existing builds | Open a project with Gradle HTML reports from `./gradlew --profile build`. Profile timings appear separately in Trends. |
 
+> [!IMPORTANT]
+> To compare command-line project properties or build-script changes, open **Capture a run** and enable **Trace project properties and build scripts** before copying the command. **Use the traced command for both builds**, including the baseline. Turning tracing on later cannot fill in missing details from an earlier run.
+>
+> Tracing is optional for task timings, failures and performance trends. It records filtered property names and script fingerprints. Property values and source text stay out of the report. [See how to trace a change](docs/GETTING_STARTED.md#trace-a-change).
+
 **The app never starts Gradle.** The optional helper loads in every build that uses the selected Gradle home, even when the app is closed. It writes automatic reports only for checked project roots. See [capture setup and compatibility](docs/GETTING_STARTED.md) and [what stays on disk](PRIVACY.md).
 
 ### Investigate a run
 
+- **Overview** highlights slow commands, recurring failures and the latest matching success. Open a task to inspect its history or compare the slow build with a real run close to the median.
+- **Capture health** checks the project list and installed helper, shows which timings GradleLens received and flags incomplete reports. [How insights work](docs/TRENDS.md#how-insights-work)
+- **Inputs and build scripts** shows changed task inputs, project options and ordering rules. Choose **View source** to inspect the relevant lines when the local file still matches the captured version.
 - **Runs** shows the failing task, recorded execution reasons and overlapping work. Inspect a console log or JUnit XML file in memory for more detail.
 - **Compare** shows changes since the previous matching success. Pin a baseline to compare two runs manually. GradleLens flags differences that make a timing comparison unreliable.
 - **Trends** charts build volume, outcomes and percentiles by command, branch and time interval. Select an individual task to follow it across builds.
@@ -77,7 +85,7 @@ With JDK 21 and a compatible Gradle distribution on your path, run the two-modul
 Scripts/test-capture.sh
 ```
 
-The script uses an isolated Gradle home, exercises cache reuse and changed inputs, and triggers three intentional failures. It prints a command to open the results with an in-memory history. Follow the [review checklist](docs/REVIEW_CHECKLIST.md) to verify each scenario.
+The script uses an isolated Gradle home, exercises cache reuse and changed inputs, and creates a second project with a reproducible slowdown. Additional scenarios isolate each change and edit a task ordering rule. Five failures are intentional. It prints a command for each project to open the results in memory. Follow the [review checklist](docs/REVIEW_CHECKLIST.md) to verify each scenario.
 
 [![Build](https://github.com/ethancooke/GradleLens/actions/workflows/build.yml/badge.svg)](https://github.com/ethancooke/GradleLens/actions/workflows/build.yml)
 

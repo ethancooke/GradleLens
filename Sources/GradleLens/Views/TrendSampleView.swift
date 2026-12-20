@@ -12,6 +12,9 @@ struct TrendSampleView: View {
                 Label("Simulated Gradle runs", systemImage: "chart.xyaxis.line").font(.headline)
                 Text("21 days · Generated in memory · Separate from your projects").foregroundStyle(.secondary)
                 Spacer()
+                if model.section != .overview {
+                    Button("Overview") { model.showSection(.overview) }
+                }
                 if !model.showingTrends {
                     Button("Trends") { model.showTrends() }
                 }
@@ -34,7 +37,8 @@ struct TrendSampleView: View {
                     }.frame(width: 268)
                     Divider()
                     Group {
-                        if model.showingTrends { TrendView(viewModel: model) }
+                        if model.section == .overview { ProjectOverviewView(viewModel: model) }
+                        else if model.showingTrends { TrendView(viewModel: model) }
                         else if model.comparison != nil { BuildCompareView(viewModel: model) }
                         else { BuildDetailView(viewModel: model).id(model.selectedBuildID) }
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -41,7 +41,9 @@ struct ContentView: View {
                         }.frame(width: 400, height: 220)
                     }
                 }
-                if viewModel.showingTrends {
+                if viewModel.section == .overview, viewModel.selectedProject != nil {
+                    ProjectOverviewView(viewModel: viewModel)
+                } else if viewModel.showingTrends {
                     TrendView(viewModel: viewModel)
                 } else if viewModel.comparison != nil {
                     BuildCompareView(viewModel: viewModel)
@@ -82,6 +84,7 @@ struct ContentView: View {
         }) {
             ProjectManagerView(viewModel: viewModel)
         }
+        .sheet(isPresented: $viewModel.showingHealth) { CaptureHealthView(viewModel: viewModel) }
         .sheet(isPresented: $viewModel.showTrendSample) { TrendSampleView() }
         .sheet(isPresented: $viewModel.showCaptureOnboarding) {
             CaptureOnboardingView(viewModel: viewModel)
@@ -125,12 +128,12 @@ struct ContentView: View {
         }
         .task {
             guard !started else { return }
-            let requested = LaunchArguments.openFolder()
-            await viewModel.bootstrap(openingProject: requested != nil)
-            if let url = requested {
+            let requested = LaunchArguments.openFolders()
+            await viewModel.bootstrap(openingProject: !requested.isEmpty)
+            if !requested.isEmpty {
                 viewModel.showProjectManager = false
                 viewModel.dismissCaptureOnboarding()
-                await viewModel.openProject(at: url)
+                for url in requested.reversed() { await viewModel.openProject(at: url) }
             }
             if CommandLine.arguments.contains("--manage-projects") {
                 viewModel.showCaptureOnboarding = false

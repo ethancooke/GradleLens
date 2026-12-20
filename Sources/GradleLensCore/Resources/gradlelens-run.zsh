@@ -2,6 +2,11 @@
 # User-invoked only. Leave the terminal streams and Gradle exit code intact.
 emulate -L zsh
 zmodload zsh/datetime || exit 2
+explain=false
+if [[ "$1" == --explain ]]; then
+    explain=true
+    shift
+fi
 (( $# )) || { print -u2 "Usage: gradlelens-run.zsh ./gradlew [Gradle arguments]"; exit 2; }
 binary=$1
 shift
@@ -24,7 +29,26 @@ rerun=false
 flags=()
 workers=null
 expect_workers=false
+expect_project=false
+typeset -a property_names
 for arg in "$@"; do
+    if [[ "$explain" == true ]]; then
+        prop=""
+        if [[ "$expect_project" == true ]]; then
+            prop="$arg"
+            expect_project=false
+        else
+            case "$arg" in
+                -P|--project-prop) expect_project=true ;;
+                -P?*) prop="${arg#-P}" ;;
+                --project-prop=*) prop="${arg#--project-prop=}" ;;
+            esac
+        fi
+        name="${prop%%=*}"
+        if [[ "$name" =~ '^[a-zA-Z_][a-zA-Z0-9_.-]{0,79}$' && ! "${name:l}" =~ 'password|passwd|credential|token|secret|signing|private|key|authorization|auth|cookie|bearer' ]]; then
+            property_names+=("$name")
+        fi
+    fi
     if [[ "$expect_workers" == true ]]; then
         [[ "$arg" == <1-999999> ]] && workers=$(( 10#$arg ))
         expect_workers=false
@@ -43,10 +67,14 @@ for arg in "$@"; do
             flags+=("\"${arg#--}\"") ;;
     esac
 done
+if [[ "$explain" == true ]]; then
+    (umask 077; printf '%s\n' "${property_names[@]}" > "$folder/explain") || print -u2 "GradleLens trace unavailable."
+fi
 integer started=$(( EPOCHREALTIME * 1000 ))
 GRADLELENS_SESSION=$session "$binary" "${init_args[@]}" "$@"
 result=$?
 integer ended=$(( EPOCHREALTIME * 1000 ))
+if [[ "$explain" == true && -f "$folder/explain" ]]; then /bin/rm "$folder/explain"; fi
 if [[ -s "$folder/events.json" ]]; then
     (
         umask 077

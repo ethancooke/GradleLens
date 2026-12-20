@@ -23,7 +23,7 @@ run_case() {
     local name="$1" expected="$2" code=0
     shift 2
     touch "$lab/$name.begin"
-    /bin/zsh -f "$helper/gradlelens-run.zsh" "$gradle" "${common[@]}" "$@" > "$lab/$name.log" 2>&1 || code=$?
+    /bin/zsh -f "$helper/gradlelens-run.zsh" --explain "$gradle" "${common[@]}" "$@" > "$lab/$name.log" 2>&1 || code=$?
     touch "$lab/$name.end"
     if [[ "$code" != "$expected" ]] || ! grep -q '^BUILD ' "$lab/$name.log"; then
         cat "$lab/$name.log"; exit 1
@@ -46,6 +46,38 @@ run_case configuration 1 verifyShop -PbrokenSettings
 run_case recovered 0 verifyShop
 run_case failure 1 verifyShop -PrejectOrder
 "$gradle" --offline --warning-mode fail clean > "$lab/cleanup.log"
+mkdir -p "$lab/Diagnosis/catalog" "$lab/Diagnosis/checkout"
+cp "$GRADLELENS_LAB/build.gradle" "$lab/Diagnosis/"
+sed 's/BuildLab/Diagnosis/g' "$GRADLELENS_LAB/settings.gradle" > "$lab/Diagnosis/settings.gradle"
+cd "$lab/Diagnosis"
+for n in {1..7}; do run_case "steady-$n" 0 checkStore -Pedition=base; done
+for n in 1 2; do run_case "repeated-$n" 1 checkStore -Pedition=base -PrejectOrder; done
+for n in 1 2 3; do
+    run_case "slow-$n" 0 checkStore -Pedition="changed-$n" -Pserialized
+done
+grep -q ':checkout:render UP-TO-DATE' "$lab/steady-7.log"
+grep -q ':checkStore FAILED' "$lab/repeated-2.log"
+mkdir -p "$lab/Isolate/catalog" "$lab/Isolate/checkout"
+cp "$lab/Diagnosis/build.gradle" "$lab/Isolate/"
+sed 's/Diagnosis/Isolate/g' "$lab/Diagnosis/settings.gradle" > "$lab/Isolate/settings.gradle"
+cd "$lab/Isolate"
+run_case isolate-warmup 0 checkStore -Pedition=fixed
+run_case isolate-before 0 checkStore -Pedition=fixed
+run_case isolate-serialized 0 checkStore -Pedition=fixed -Pserialized
+run_case isolate-restored 0 checkStore -Pedition=fixed
+run_case isolate-edition 0 checkStore -Pedition=new-edition
+grep -q ':checkout:render UP-TO-DATE' "$lab/isolate-serialized.log"
+mkdir -p "$lab/RuleChange/catalog" "$lab/RuleChange/checkout"
+cp "$lab/Diagnosis/build.gradle" "$lab/RuleChange/"
+sed 's/Diagnosis/RuleChange/g' "$lab/Diagnosis/settings.gradle" > "$lab/RuleChange/settings.gradle"
+cd "$lab/RuleChange"
+run_case rule-before 0 checkStore -Pedition=internal-value -PapiToken=sensitive-test-value
+printf '\nproject(":checkout").tasks.named("validateSection") { mustRunAfter(":catalog:validateSection") }\n' >> build.gradle
+run_case rule-after 0 checkStore -Pedition=internal-value -PapiToken=sensitive-test-value
+if grep -E 'internal-value|sensitive-test-value|apiToken|Thread.sleep' .gradle/gradlelens/runs/*.json >/dev/null; then
+    echo "Unexpected property or script content in trace" >&2
+    exit 1
+fi
 mkdir -p "$lab/Direct" "$GRADLE_USER_HOME/init.d"
 cp "$helper/gradlelens.init.gradle.kts" "$GRADLE_USER_HOME/init.d/"
 mkdir -p "$GRADLE_USER_HOME/gradlelens"
@@ -86,3 +118,6 @@ cd "$root"
 swift test --filter BuildLab
 echo "Review project: $GRADLELENS_LAB"
 printf 'Launch with: swift run GradleLens --review --open "%s"\n' "$GRADLELENS_LAB"
+printf 'Investigate slow builds: swift run GradleLens --review --open "%s" --open "%s" --open "%s"\n' "$lab/Diagnosis" "$lab/Isolate" "$lab/RuleChange"
+printf 'Isolate one change: swift run GradleLens --review --open "%s"\n' "$lab/Isolate"
+printf 'Inspect a script edit: swift run GradleLens --review --open "%s"\n' "$lab/RuleChange"

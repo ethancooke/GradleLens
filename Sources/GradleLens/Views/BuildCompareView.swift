@@ -17,6 +17,13 @@ struct BuildCompareView: View {
                         Button("Done") { viewModel.clearComparison() }.keyboardShortcut(.cancelAction)
                     }
                     verdict(diff)
+                    TraceFindingsView(findings: diff.traceFindings, project: diff.candidate.projectID, reference: "run A")
+                    if let change = diff.elapsedChange, abs(change.delta) >= 0.001 {
+                        RunPanel {
+                            ElapsedChangeView(change: change, related: [], viewModel: viewModel)
+                                .id(change.candidate.id)
+                        }
+                    }
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .top, spacing: 14) {
                             side("A", diff.baseline).frame(minWidth: 240)

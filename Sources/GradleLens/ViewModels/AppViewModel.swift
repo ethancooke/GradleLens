@@ -46,7 +46,19 @@ final class AppViewModel {
     var comparison: BuildComparison?
     var captureStatus: CaptureInstallStatus?
     var showCaptureOnboarding = false
-    var showingTrends = false
+    enum Section { case overview, runs, trends }
+    private(set) var section = Section.overview
+    var showingTrends: Bool { section == .trends }
+    var overviewRange = TrendRange()
+    var overviewCommand: String?
+    var showingHealth = false
+    private var scopeIncluded = false
+    var isSample: Bool { reviewMode && selectedProjectID == TrendSample.projectID }
+    var health: CaptureHealth {
+        CaptureHealth(history: builds, status: captureStatus, included: scopeIncluded && scopeError == nil,
+                      wrapper: projectStructure?.gradleVersion, missing: projectMissingFromDisk, review: reviewMode,
+                      issues: importIssues + [scopeError].compactMap { $0 })
+    }
     var selectedCommandKey: String?
     var trendRange = TrendRange()
     var trendBranch: String?
@@ -226,7 +238,10 @@ final class AppViewModel {
         outcomeFilter = nil
         importIssues = []
         selectCommand(nil)
-        showingTrends = false
+        section = .overview
+        overviewCommand = nil
+        showingHealth = false
+        scopeIncluded = false
         returningToTrend = false
         clearComparison()
         guard let id else { return }
@@ -312,7 +327,7 @@ final class AppViewModel {
     }
 
     func openTrendRun(_ id: UUID) async {
-        showingTrends = false
+        section = .runs
         returningToTrend = true
         await selectBuild(id)
     }
@@ -386,8 +401,62 @@ final class AppViewModel {
         )
     }
 
+    func showSection(_ next: Section) {
+        guard next != section else { return }
+        if next == .trends {
+            showTrends(for: section == .overview ? overviewCommand : nil)
+        } else {
+            returningToTrend = false
+            clearComparison()
+            section = next
+        }
+    }
+
+    func inspectRun(_ id: UUID) async {
+        guard builds.contains(where: { $0.id == id }) else { return }
+        clearComparison()
+        returningToTrend = false
+        section = .runs
+        searchText = ""
+        outcomeFilter = nil
+        await selectBuild(id)
+    }
+
+    func compareTypical(_ insights: BuildInsights) async {
+        guard let baseline = insights.representative, insights.run.projectID == selectedProjectID else { return }
+        await inspectRun(insights.run.id)
+        guard selectedBuildID == insights.run.id, section == .runs else { return }
+        compareBaselineID = baseline.id
+        compareCandidateID = insights.run.id
+        await refreshComparison()
+    }
+
+    func openOverviewTrends(_ command: String, day: Date? = nil) {
+        showTrends(for: command)
+        trendRange = overviewRange
+        trendResolution = .day
+        trendSelection = day
+    }
+
+    func overview() async throws -> (ProjectOverview, BuildInsights?) {
+        try await requireStore().overview(history: builds, projectID: selectedProjectID ?? "",
+                                          command: overviewCommand, range: overviewRange)
+    }
+
+    func insights(for record: BuildRecord) async throws -> BuildInsights? {
+        try await requireStore().insights(for: record, history: builds)
+    }
+
+    func taskForFinding(_ path: String, run: BuildRecord) async throws -> ProfileTask? {
+        let detail = try await requireStore().detail(for: run)
+        guard selectedProjectID == run.projectID else { return nil }
+        return detail.report?.tasks.first { $0.path == path }
+    }
+
+    func storageBytes() async -> Int64? { await store?.storageBytes() }
+
     func showTrends(for commandKey: String? = nil) {
-        showingTrends = true
+        section = .trends
         returningToTrend = false
         clearComparison()
         if let commandKey {
@@ -501,6 +570,8 @@ final class AppViewModel {
 
     func refreshCaptureStatus() {
         captureStatus = captureInstaller.status()
+        scopeIncluded = !reviewMode && captureStatus?.matchesBundled == true
+            && selectedProjectID.map(captureInstaller.includesProject) == true
     }
 
     private func considerCaptureOnboarding() {
@@ -601,6 +672,7 @@ extension AppViewModel {
         projectRules = next
         knownProjects = all
         projects = active
+        refreshCaptureStatus()
         unreadProjects.formIntersection(Set(active.map(\.id)))
         if selectedProject == nil { await selectProject(active.first?.id) }
         suggestions = ProjectSuggestions()

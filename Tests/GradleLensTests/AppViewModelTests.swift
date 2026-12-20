@@ -253,9 +253,12 @@ struct AppViewModelTests {
 struct LaunchArgumentsTests {
     @Test("Parses --open and expands a tilde")
     func parseOpen() {
-        let url = LaunchArguments.openFolder(from: ["GradleLens", "--open", "~/dev/GradleTestData"])
+        let url = LaunchArguments.openFolders(from: ["GradleLens", "--open", "~/dev/GradleTestData"]).first
         #expect(url?.path.hasSuffix("/dev/GradleTestData") == true)
-        #expect(LaunchArguments.openFolder(from: ["GradleLens"]) == nil)
+        #expect(LaunchArguments.openFolders(from: ["GradleLens"]).isEmpty)
+        let args = ["GradleLens", "--open", "/first", "--open", "/second", "--open"]
+        #expect(LaunchArguments.openFolders(from: args).count == 1)
+        #expect(LaunchArguments.openFolders(from: args + ["--review"]).map(\.lastPathComponent) == ["first", "second"])
     }
 }
 

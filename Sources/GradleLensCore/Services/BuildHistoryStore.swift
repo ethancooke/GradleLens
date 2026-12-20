@@ -4,7 +4,19 @@ import SQLite3
 public actor BuildHistoryStore {
     private let connection: Connection
 
+    private let databaseURL: URL?
+
+    public func storageBytes() -> Int64? {
+        guard let databaseURL else { return nil }
+        let sizes = ["", "-wal", "-shm"].compactMap { suffix -> Int64? in
+            let info = try? FileManager.default.attributesOfItem(atPath: databaseURL.path + suffix)
+            return (info?[.size] as? NSNumber)?.int64Value
+        }
+        return sizes.isEmpty ? nil : sizes.reduce(0, +)
+    }
+
     public init(databaseURL: URL?) throws {
+        self.databaseURL = databaseURL
         let path: String
         if let databaseURL {
             let directory = databaseURL.deletingLastPathComponent()

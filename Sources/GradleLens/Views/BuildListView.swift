@@ -37,10 +37,11 @@ struct BuildListView: View {
                 }
             } else {
                 List(selection: Binding<UUID?>(
-                    get: { viewModel.selectedBuildID },
+                    get: { viewModel.section == .runs ? viewModel.selectedBuildID : nil },
                     set: { id in
                         guard let id else { return }
                         Task {
+                            viewModel.showSection(.runs)
                             if viewModel.comparison != nil { viewModel.clearComparison() }
                             await viewModel.selectBuild(id)
                             if viewModel.compareBaselineID != nil { await viewModel.markForCompare(id) }
@@ -53,6 +54,7 @@ struct BuildListView: View {
                             .tag(build.id)
                             .contextMenu {
                                 Button("Pin as baseline A") {
+                                    viewModel.showSection(.runs)
                                     viewModel.clearComparison()
                                     Task { await viewModel.markForCompare(build.id) }
                                 }
