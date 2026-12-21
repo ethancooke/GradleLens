@@ -146,6 +146,7 @@ public struct ProfileReport: Sendable, Codable, Hashable {
     public let generator: String?
     public let trace: BuildTrace?
     public let testExecutions: [TestAttemptRecord]?
+    public let dependencyGraphs: [ResolvedConfigurationGraph]?
 
     public init(
         sourcePath: String,
@@ -160,7 +161,8 @@ public struct ProfileReport: Sendable, Codable, Hashable {
         declaredOutcome: BuildOutcome? = nil,
         generator: String? = nil,
         trace: BuildTrace? = nil,
-        testExecutions: [TestAttemptRecord]? = nil
+        testExecutions: [TestAttemptRecord]? = nil,
+        dependencyGraphs: [ResolvedConfigurationGraph]? = nil
     ) {
         self.sourcePath = sourcePath
         self.startedAt = startedAt
@@ -175,6 +177,7 @@ public struct ProfileReport: Sendable, Codable, Hashable {
         self.generator = generator
         self.trace = trace
         self.testExecutions = testExecutions
+        self.dependencyGraphs = dependencyGraphs
         self.hasStartOffsets = tasks.contains { $0.startOffset != nil }
     }
 
