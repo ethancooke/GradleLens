@@ -145,6 +145,7 @@ public struct ProfileReport: Sendable, Codable, Hashable {
     public let hasStartOffsets: Bool
     public let generator: String?
     public let trace: BuildTrace?
+    public let testExecutions: [TestAttemptRecord]?
 
     public init(
         sourcePath: String,
@@ -158,7 +159,8 @@ public struct ProfileReport: Sendable, Codable, Hashable {
         tasks: [ProfileTask],
         declaredOutcome: BuildOutcome? = nil,
         generator: String? = nil,
-        trace: BuildTrace? = nil
+        trace: BuildTrace? = nil,
+        testExecutions: [TestAttemptRecord]? = nil
     ) {
         self.sourcePath = sourcePath
         self.startedAt = startedAt
@@ -172,6 +174,7 @@ public struct ProfileReport: Sendable, Codable, Hashable {
         self.declaredOutcome = declaredOutcome
         self.generator = generator
         self.trace = trace
+        self.testExecutions = testExecutions
         self.hasStartOffsets = tasks.contains { $0.startOffset != nil }
     }
 
