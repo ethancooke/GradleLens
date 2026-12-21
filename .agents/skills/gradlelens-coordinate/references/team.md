@@ -1,6 +1,6 @@
 # Planning a team of up to 20
 
-Treat this as capacity planning. One developer can take several roles. Give each worker the same verified baseline and only the relevant decisions and test inputs. Do not split work just to occupy every slot. Use [the example plan](example.json) for the smaller report contract change. Its proposed new paths are examples. Inspect the tree and reconcile the proposal before editing.
+Treat this as capacity planning. One developer can take several roles. Give each worker the same verified baseline and only the relevant decisions and test inputs. Do not split work just to occupy every slot. Use [the example plan](example.json) for helper compatibility (7.1). The fixtures and compatibility tests are proposed paths. Inspect the tree and reconcile the proposal before editing.
 
 ## Example allocation for a larger release
 
@@ -37,6 +37,8 @@ The first few people settle what is observable. Later contributors can work conc
 
 ## Handoff example
 
-> Assignment 1.3, reader. The automatic fixture has complete task data and no client exit. The launcher fixture wraps that event. They share one event identity. I changed the decoder and its assigned suite only. Report the actual test command and result here when run. The indexer owner must check the normalization stamp before integration. No claim about other Gradle versions follows from a decoder test.
+> Assignment 7.1, bootstrap. Record the revision and changed paths. Attach the clean and installed results for each daemon JVM, including the excluded sibling. Give the integration owner the previous digest, any unmet coverage and the exact replay commands. The health owner still needs to demonstrate recovery from the actual app.
+
+In the example, fixtures and risk analysis start independently. Health depends on the risk analysis. Bootstrap waits for both initial results. Integration depends on health and bootstrap. Reconcile the installation paths before running the combined matrix. A green bootstrap test alone leaves the workflow open.
 
 Do not paste example results as observed evidence. In each real handoff include the base revision and relevant uncommitted inputs, exact paths changed, accepted interface, executed checks, expected vs observed results, risks and next owner. Flag any unapproved new field or ownership change before it reaches other workers.

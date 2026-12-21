@@ -27,6 +27,12 @@ Use [development recipes](../../../docs/DEVELOPMENT.md) and [architecture](../..
 
 Add a focused failing test or reproducible before case. Implement the smallest working path through the necessary layers. Keep calculations and parsing in UI-independent Core, durable state in actors, presentation in native views. Inject dependencies, guard selection after awaited work, and exercise refresh or cancellation. Keep local builds untouched unless the feature explicitly concerns capture.
 
+## Prove the connection
+
+Before adding a new type, find the existing producer and every production call site. Search outside tests, fixtures and previews. Follow a real run ID from the initiating action to the visible answer. Check that the app supplies actual histories, selections and permissions where default arguments could silently substitute empty data. For a bounded component handoff, name the caller still needed and the person who owns it.
+
+Use the [acceptance record](../../../docs/AGENT_WORKFLOWS.md#acceptance-record). Separate Implemented, Integrated and Verified. Leave the checkbox to the combined verifier. On a solo task perform that verification yourself.
+
 ## Close the loop
 
 Run the [verification workflow](../gradlelens-verify/SKILL.md) relevant to the changed path. Check the negative example and explain what changed for an actual developer. Update user guidance, privacy disclosures and the matching roadmap evidence when applicable and owned. Report files, checks, any assumptions and remaining limitations. If only a prototype passed, mark only that prototype. Commit or publish only within the user's request.

@@ -16,6 +16,12 @@ Record its question, signal, source, scope (invocation, build, project, configur
 - Treat configuration as replayable. Create run identity at execution, keep runtime evidence out of cached parameters, and expect asynchronous completion events. Verify warm reuse, a failure with no tasks, concurrent clients, composite builds, excluded projects and failed writes. A broken observer must leave the Gradle result intact.
 - Automatic inclusion checks use the current canonical project list. Check the launcher override separately. Never test installation in the real Gradle home by default.
 
+## Verify the shipped pair
+
+The Java sources live in [packaging-lab](../../../Scripts/Probes/packaging-lab/src/com/gradlelens/collector). The app ships [the bootstrap and prebuilt JAR](../../../Sources/GradleLensCore/Resources). Assign one rebuild owner. Use [build-collector.sh](../../../Scripts/Probes/packaging-lab/build-collector.sh) with a scratch output first and compare decompressed class entries. Check collector version, installer recognition of previously shipped digests and launcher behavior after an upgrade. Never replace a user's helper during testing.
+
+Bootstrap class loading precedes inclusion. An unsupported daemon JVM can fail even an excluded project. Exercise the installed pair with supported and incompatible JVMs, missing or damaged artifacts and an excluded sibling. Check a clean control and preserve both success and failure exits.
+
 ## Protect boundaries
 
 At the original contract, schema 1 is legacy, schema 2 is work evidence and schema 3 wraps a schema 2 event with client timing and exit. Verify these in `EventParser.swift`. The nested run UUID identifies history. The staging UUID associates a launcher session. Milliseconds enter JSON and seconds enter Swift. Preserve work failure and final client status separately. HTML profiles and manually selected files cannot be attached by timestamp.

@@ -33,7 +33,9 @@ For parallel work, give each writer a disjoint scope and one person responsibili
 integration. A worker delivers its assigned slice, even when another item comes first in
 the roadmap. Report blockers to the coordinator. Preserve others' changes. Planning never
 implies permission to launch workers, publish changes or replace the installed helper.
-See [usage and evaluation examples](docs/AGENT_WORKFLOWS.md).
+Keep Implemented and Integrated items open. Only the combined verifier checks an item
+after replaying its real route, control and missing-evidence case. A solo developer fills
+that role too. Use the [acceptance record](docs/AGENT_WORKFLOWS.md#acceptance-record).
 
 ## Commands
 

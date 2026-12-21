@@ -14,6 +14,10 @@ Start with [AGENTS.md](../../../AGENTS.md), [design principles](../../../docs/PR
 - A trend point leads to its contributing runs and the same filters on return. State the metric, unit, sample count, interval, baseline and exclusions close to the value. Label simulated data. Show a gap for missing observations and a warning for sparse tails. Make useful detail accessible without hover.
 - Show distinct states for no matching data, capture disabled, unsupported source, partial evidence, loading and an actual zero. Give recovery instructions that fit that state. Disclose what enabling deeper collection saves before the user acts.
 
+## Verify the route
+
+Start from the running app's Overview, Runs, Trends or Settings. Name the control that opens the feature and the action that gets back. Verify a real record and the same action with missing evidence. Inspect the parent call site for default-empty histories or freshly recreated selection state. Refresh, switch builds, then return. Distinguish testing an isolated view's layout from reaching it through the installed app. For a deep link test cold and warm opens in the packaged app.
+
 ## Implement and inspect
 
 Follow the native SwiftUI patterns in `RunComponents.swift`, `BuildDetailView.swift`, `BuildCompareView.swift` and `TrendView.swift` as relevant. Keep selection in the existing view model. Prefer native controls, readable hierarchy, aligned values, selectable paths and consistent duration formatting. A background import should preserve selection and scroll context. Give every status a text equivalent. Check focus order, keyboard activation, VoiceOver descriptions, contrast, resizing, long module names and light/dark appearance.

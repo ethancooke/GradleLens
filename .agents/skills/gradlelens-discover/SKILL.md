@@ -20,6 +20,10 @@ Use the user's observation as the starting evidence. For example, “the last th
 - What will it cost in build overhead, disk, compatibility, consent and attention? Prefer a solution that works on one Mac without changing the Gradle project. Assess team deployments with the same privacy constraints.
 - For competitor research, verify current official sources when available, cite them, separate per-build features from hosted services, and compare against the local checkout. Feature names do not establish API availability. Do not upload build data.
 
+## Check for unfinished workflows
+
+Read the current [release blockers](../../../roadmap.md#7-release-blockers-and-integration) before recommending expansion. Check the shipping entry point and the last consumer of the data. Classify a missing caller as integration work under its original ID. Reopen a disproven outcome with the smallest counterexample. Propose a new ID only for a distinct developer decision. Keep explicitly requested feature work in scope even during a release hold.
+
 ## Deliver a decision
 
 Recommend one small next increment. Give the entry point, expected explanation, smallest reproducible example, negative case, proof of success, dependencies and the reason to defer the closest alternative. Map it to an existing item or propose a new checkbox with a testable outcome. Advice alone does not change the roadmap. If asked for multiple options, rank them and state what evidence would change the order.

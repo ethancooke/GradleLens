@@ -1,5 +1,6 @@
 """Print a GradleLens roadmap brief or check an assignment plan. Run at the repo root."""
 import argparse
+from graphlib import TopologicalSorter
 import json
 from pathlib import Path
 import re
@@ -16,15 +17,32 @@ def roadmap(text):
         if key in items:
             raise ValueError(f"duplicate roadmap ID {key}")
         items[key] = (status == " ", line.split("] ", 1)[1])
+    for key, (_, description) in items.items():
+        for dep in requirements(description):
+            if dep not in items:
+                raise ValueError(f"{key} requires unknown roadmap item {dep}")
+    TopologicalSorter({key: blockers(items, key) for key in items}).prepare()
     return items
+
+
+def requirements(description):
+    match = re.search(r"\bRequires (\d+\.\d+[a-z]?(?:, \d+\.\d+[a-z]?)*)(?=\.(?: |$))", description)
+    if not match and re.search(r"\bRequires \d", description):
+        raise ValueError(f"malformed roadmap prerequisites in {description}")
+    return match.group(1).split(", ") if match else []
+
+
+def blockers(items, key):
+    dependencies = requirements(items[key][1])
+    children = [child for child in items if child[:-1] == key and child[-1].isalpha()]
+    return [dep for dep in dependencies + children if items[dep][0]]
 
 
 def next_item(items):
     for key, (opened, _) in items.items():
-        if opened and not any(child[:-1] == key and child[-1].isalpha() and state[0]
-                              for child, state in items.items()):
+        if opened and not blockers(items, key):
             return key
-    raise ValueError("no open roadmap item found")
+    raise ValueError("no unblocked open roadmap item found")
 
 
 def validate(plan, root, skills):
@@ -78,6 +96,21 @@ def validate(plan, root, skills):
             raise ValueError(f"cyclic dependency among {sorted(pending)}")
         waves.append(ready)
         pending.difference_update(ready)
+    if any(worker["owns"] for worker in workers):
+        owner = plan.get("integrator")
+        if not isinstance(owner, str) or owner not in by_id or "verify" not in by_id[owner]["skills"]:
+            raise ValueError("a writing plan needs one named integrator with the verify skill")
+        # In an acyclic plan a single terminal worker depends on every other worker.
+        prerequisites = {dep for worker in workers for dep in worker["after"]}
+        if set(by_id) - prerequisites != {owner}:
+            raise ValueError("the integrator must depend on every contributor, directly or indirectly")
+        if claims.get(Path("roadmap.md"), owner) != owner:
+            raise ValueError("only the integrator may own roadmap.md")
+        acceptance = plan.get("acceptance")
+        for field in ("entry", "expected", "control", "missing"):
+            value = acceptance.get(field) if isinstance(acceptance, dict) else None
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"provide acceptance.{field} for the combined workflow")
     return by_id, waves
 
 
@@ -93,7 +126,7 @@ def main():
             if args.worker:
                 raise ValueError("--worker requires --plan")
             key = next_item(items)
-            print("First open leaf (check prerequisites):", items[key][1])
+            print("First open item with declared prerequisites checked (confirm readiness):", items[key][1])
             return
         plan = json.loads(args.plan.read_text(encoding="utf-8"))
         skills = {p.parent.name[len("gradlelens-"):] for p in
@@ -104,9 +137,19 @@ def main():
             raise ValueError(f"unknown roadmap item {key}")
         if args.worker and args.worker not in workers:
             raise ValueError(f"unknown worker {args.worker}")
-        if not items[key][0]:
-            print("Already checked off. Verify the scope before assigning.")
+        writing = any(worker["owns"] for worker in workers.values())
+        if writing and not items[key][0]:
+            raise ValueError("already checked off, reopen the item or choose a read-only review")
+        blocked = blockers(items, key)
+        if blocked:
+            print("Waiting for:", ", ".join(blocked))
+            if args.worker and workers[args.worker]["owns"]:
+                raise ValueError("writing assignment blocked by open prerequisites")
         print(items[key][1])
+        if writing:
+            print("Final verification owner:", plan["integrator"])
+            for field in ("entry", "expected", "control", "missing"):
+                print(field.capitalize() + ":", plan["acceptance"][field])
         if not args.worker:
             for n, wave in enumerate(waves, 1):
                 print(f"Wave {n}: {', '.join(wave)}")
@@ -122,7 +165,11 @@ def main():
             print(f"  {prerequisite}: {previous['proof']}")
         print("Write scope:", ", ".join(worker["owns"]) or "read only")
         print("Proof:", worker["proof"])
-        print("Preserve other work. Report conflicts to the integrator. Return files, checks, results and limits.")
+        if writing and args.worker == plan["integrator"]:
+            print("Replay the combined route, control and missing case. Keep unproven items open.")
+        else:
+            print("Stay in scope. Leave roadmap status to the integrator.")
+        print("Return revision, files, callers, checks actually run, outcomes, gaps and next owner.")
     except (OSError, RuntimeError, ValueError) as error:
         parser.error(str(error))
 

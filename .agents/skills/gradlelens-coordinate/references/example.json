@@ -1,45 +1,52 @@
 {
-  "item": "1.3",
+  "item": "7.1",
+  "integrator": "integration",
+  "acceptance": {
+    "entry": "Run offline help and a deliberately failing task in separate disposable Gradle homes with and without the bundled helper. Open Capture health in a test configuration.",
+    "expected": "Supported included builds keep their original exit and outputs and produce one report each. Show a useful recovery action when compatibility is known.",
+    "control": "An excluded sibling using the same home keeps its original result and produces no report, including on JDK 17.",
+    "missing": "With the JAR absent, damaged or incompatible the build keeps its outcome. Missing evidence cannot show as a successful capture."
+  },
   "workers": [
     {
-      "id": "contract",
-      "goal": "Document the existing report contract and propose an additive compatibility policy before implementation.",
-      "skills": ["capture"],
-      "owns": ["docs/CAPTURE_CONTRACT.md"],
+      "id": "fixtures",
+      "goal": "Reproduce the failing excluded build using isolated Gradle homes. Add repeatable compatibility and parity checks.",
+      "skills": ["capture", "verify"],
+      "owns": ["Scripts/Probes/helper-compatibility-lab"],
       "after": [],
-      "proof": "Map one automatic and one launcher record to the decoder. Include identity, units, privacy, missingness and unsupported versions."
+      "proof": "Record each daemon JVM, Gradle version, before and after exit, output and report count. Show the failing control on the baseline."
     },
     {
       "id": "risk",
-      "goal": "Identify a realistic migration failure and a misleading UI interpretation in current history.",
-      "skills": ["analyze", "verify"],
+      "goal": "Trace bootstrap evaluation and explain which runtime facts Capture health can actually observe.",
+      "skills": ["capture", "dx"],
       "owns": [],
       "after": [],
-      "proof": "Return reproduction steps and expected behavior for a snapshot whose source was removed."
+      "proof": "Identify failure points before inclusion, current installer recognition rules and safe fallback messages when the JVM is unknown."
     },
     {
-      "id": "fixtures",
-      "goal": "Create synthetic reports for legacy v1, work v2, launcher v3 wrapping v2, unsupported outer and nested versions, partial, missing and measured-empty evidence. Represent disabled collection only as the accepted contract permits.",
-      "skills": ["capture", "verify"],
-      "owns": ["Tests/GradleLensCoreTests/Fixtures/Contract"],
-      "after": ["contract"],
-      "proof": "List each fixture's source, expected import result and evidence limits. No local paths or real user values."
+      "id": "bootstrap",
+      "goal": "Guard class loading and preserve the target build outcome. Keep the existing collector binary unless a contract change is agreed.",
+      "skills": ["capture", "build"],
+      "owns": ["Sources/GradleLensCore/Resources/gradlelens.init.gradle", "Tests/GradleLensCoreTests/HelperCompatibilityTests.swift"],
+      "after": ["fixtures", "risk"],
+      "proof": "Exercise compatible, unsupported and damaged installs. Show failure parity, no duplicates and a working launcher."
     },
     {
-      "id": "reader",
-      "goal": "Verify the importer against the accepted contract. Fix decoder gaps in scope only. Preserve the current producers.",
-      "skills": ["build", "capture"],
-      "owns": ["Sources/GradleLensCore/Services/EventParser.swift", "Tests/GradleLensCoreTests/ReportContractTests.swift"],
-      "after": ["contract", "fixtures"],
-      "proof": "Show focused tests for legacy, supported work and launcher payloads, unsupported outer and nested versions and missing data. Flag normalization changes for the integrator."
+      "id": "health",
+      "goal": "Explain observable compatibility problems and provide a recovery step without guessing the daemon JVM.",
+      "skills": ["design", "dx"],
+      "owns": ["Sources/GradleLensCore/Models/CaptureHealth.swift", "Sources/GradleLens/Views/CaptureHealthView.swift", "Tests/GradleLensTests/CaptureCoverageAppTests.swift"],
+      "after": ["risk"],
+      "proof": "Show how to reach the recovery state from the toolbar. Check a working configuration and an unknown runtime."
     },
     {
       "id": "integration",
-      "goal": "Verify the combined change. Handle index invalidation only if normalization changed. Update status after evidence review.",
-      "skills": ["verify", "build"],
-      "owns": ["Sources/GradleLensCore/Services/BuildIndexer.swift", "Tests/GradleLensCoreTests/BuildIndexerTests.swift", "roadmap.md", "docs/REVIEW_CHECKLIST.md"],
-      "after": ["reader", "risk"],
-      "proof": "Replay a retained snapshot after source removal, repeat indexing, run the real capture harness and final Swift checks. Report unproven claims."
+      "goal": "Integrate helper recognition, upgrades and the health route. Verify the combined tree before changing status.",
+      "skills": ["verify", "build", "dx"],
+      "owns": ["Sources/GradleLensCore/Services/CaptureScriptInstaller.swift", "Tests/GradleLensCoreTests/CaptureInstallerRecoveryTests.swift", "Sources/GradleLens/ViewModels/AppViewModel.swift", "docs/GETTING_STARTED.md", "docs/REVIEW_CHECKLIST.md", "roadmap.md"],
+      "after": ["bootstrap", "health"],
+      "proof": "Check upgrade from the previous bundled digest, preserve unknown files, replay the JDK 17 and 21 matrix, exercise Capture health and run Scripts/verify.sh. Record unsupported combinations."
     }
   ]
 }

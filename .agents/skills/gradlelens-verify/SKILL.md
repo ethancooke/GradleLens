@@ -23,6 +23,16 @@ Run from the repo root. Use `swift test --filter SuiteName` for focused feedback
 
 Read [fixture prerequisites and measured limits](../../../docs/CAPTURE_BASELINE.md) for the selected mode. Use installed Gradle and JDK 21. Set `GRADLE_BIN` to the installed distribution executable. Take versions from [CI](../../../.github/workflows/build.yml). Prefer isolated homes, never run an arbitrary user's build as a fixture. Reuse printed lab paths only when the provenance fits the change. Capture scripts require local daemon sockets even offline. Distinguish an environment failure from a product failure.
 
+## Check the artifact that ships
+
+- For collector changes run the [live test lab](../../../Scripts/Probes/test-capture-lab/run-probe.sh) or [live graph lab](../../../Scripts/Probes/dependency-capture-lab/run-probe.sh) as applicable using Bash. The `--tests` and `--dependencies` modes exercise separate experimental scripts. Check the emitted collector version, fixture paths, expected report counts and actual assertions. Some Swift tests return immediately without their environment variables.
+- For helper safety compare the same successful and deliberately failing commands in clean and instrumented homes. Include an excluded sibling and an incompatible runtime such as JDK 17 with Java 21 bytecode. Check exit, outputs and number of reports. Repeat the [overhead protocol](../../../docs/CAPTURE_BASELINE.md#proposed-budget) separately from competing builds.
+- For sharing, inject dummy private values into nested labels as well as top-level fields. Inspect preview, serialized bytes, decoded strings and reimport. Check scope after revocation and during in-flight reads. Never send test data externally.
+
+## Decide what passed
+
+Use the [acceptance record](../../../docs/AGENT_WORKFLOWS.md#acceptance-record). Replay from the actual entry point on the combined revision. Compare the result with an independent source such as Gradle exit and JUnit XML. A preview, mock or directly constructed screen cannot prove the shipping route. Report the strongest state the evidence supports, including any reason to reopen a checked item.
+
 ## Review like an investigator
 
 - Trace one real observation to its displayed value. Check units, identity, exclusions, reference selection, corrupt input and a missing source after restart. Verify one control that should stay unchanged. For privacy changes inject dummy sensitive values and inspect stored artifacts.
