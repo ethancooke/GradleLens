@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "runID": "20260000-0000-4000-8000-000000000102",
+  "coverage": "Observed",
+  "operations": [
+    {
+      "taskPath": ":app:compileJava",
+      "kind": "load",
+      "location": "local",
+      "outcome": "hit",
+      "cacheKey": "5239d4572084ee43a9da81fb0befd9a1",
+      "duration": 0.042,
+      "archiveSizeBytes": 184320
+    },
+    {
+      "taskPath": ":core:compileJava",
+      "kind": "load",
+      "location": "local",
+      "outcome": "miss",
+      "cacheKey": "65c61d59ec7bc2357da8cfb16740c859",
+      "duration": 0.008
+    },
+    {
+      "taskPath": ":core:compileJava",
+      "kind": "store",
+      "location": "local",
+      "outcome": "stored",
+      "cacheKey": "65c61d59ec7bc2357da8cfb16740c859",
+      "duration": 0.031,
+      "archiveSizeBytes": 92160
+    },
+    {
+      "taskPath": ":app:processResources",
+      "kind": "load",
+      "location": "local",
+      "outcome": "hit",
+      "cacheKey": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "duration": 0.015,
+      "archiveSizeBytes": 12288
+    },
+    {
+      "taskPath": ":app:test",
+      "kind": "store",
+      "location": "local",
+      "outcome": "notStored",
+      "cacheKey": "ffeeddccbbaa99887766554433221100",
+      "duration": 0.004
+    }
+  ]
+}

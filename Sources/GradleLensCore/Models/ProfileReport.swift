@@ -103,6 +103,8 @@ public struct ProfileTask: Sendable, Codable, Hashable, Identifiable {
     public let reasons: [String]
     public let incremental: Bool?
     public let changedInputs: [String]?
+    public let cacheEligibility: CacheEligibility?
+    public let cacheEligibilityReason: String?
 
     public init(
         path: String,
@@ -112,7 +114,9 @@ public struct ProfileTask: Sendable, Codable, Hashable, Identifiable {
         startOffset: TimeInterval? = nil,
         reasons: [String] = [],
         incremental: Bool? = nil,
-        changedInputs: [String]? = nil
+        changedInputs: [String]? = nil,
+        cacheEligibility: CacheEligibility? = nil,
+        cacheEligibilityReason: String? = nil
     ) {
         self.path = path
         self.duration = duration
@@ -122,6 +126,8 @@ public struct ProfileTask: Sendable, Codable, Hashable, Identifiable {
         self.reasons = reasons
         self.incremental = incremental
         self.changedInputs = changedInputs
+        self.cacheEligibility = cacheEligibility
+        self.cacheEligibilityReason = cacheEligibilityReason
     }
 }
 

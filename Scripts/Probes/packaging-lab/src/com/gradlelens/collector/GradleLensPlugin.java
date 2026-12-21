@@ -56,8 +56,10 @@ public abstract class GradleLensPlugin implements Plugin<Gradle> {
             }
             tasks.add(option);
         }
+        boolean ccActive = Boolean.TRUE.equals(features.getConfigurationCache().getActive().getOrElse(false));
+        boolean buildCacheEnabled = start.isBuildCacheEnabled();
         List<String> flags = new ArrayList<>();
-        if (Boolean.TRUE.equals(features.getConfigurationCache().getActive().getOrElse(false))) {
+        if (ccActive) {
             flags.add("configuration cache");
         }
         if (tasks.size() != options.size()) {
@@ -78,6 +80,8 @@ public abstract class GradleLensPlugin implements Plugin<Gradle> {
                     params.getExclusions().set(exclusions);
                     params.getVersion().set(gradle.getGradleVersion());
                     params.getFlags().set(flags);
+                    params.getBuildCacheEnabled().set(buildCacheEnabled);
+                    params.getConfigurationCacheActive().set(ccActive);
                 }
         );
         registry.onTaskCompletion(collector);

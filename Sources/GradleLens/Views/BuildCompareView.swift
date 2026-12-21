@@ -36,6 +36,15 @@ struct BuildCompareView: View {
                         }
                         VStack { side("A", diff.baseline); side("B", diff.candidate) }
                     }
+                    InputComparisonView(
+                        comparison: InputComparison(
+                            comparison: diff,
+                            intermediateRunCount: intermediateRunCount(for: diff)
+                        )
+                    )
+                    EnvironmentDiffView(
+                        comparison: EnvironmentComparator().compare(baseline: diff.baseline, candidate: diff.candidate)
+                    )
                     if diff.hasTaskEvidence {
                         if !diff.cacheFlips.isEmpty {
                             reuseChanges(diff)
@@ -107,6 +116,18 @@ struct BuildCompareView: View {
                 viewModel.clearComparison()
                 Task { await viewModel.selectBuild(row.id) }
             }.buttonStyle(.link)
+        }
+    }
+
+    private func intermediateRunCount(for diff: BuildComparison) -> Int {
+        let low = min(diff.baseline.startedAt, diff.candidate.startedAt)
+        let high = max(diff.baseline.startedAt, diff.candidate.startedAt)
+        return viewModel.builds.count {
+            $0.projectID == diff.candidate.projectID
+                && $0.id != diff.baseline.id
+                && $0.id != diff.candidate.id
+                && $0.startedAt > low
+                && $0.startedAt < high
         }
     }
 

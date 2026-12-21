@@ -49,6 +49,8 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
         ListProperty<String> getExclusions();
         Property<String> getVersion();
         ListProperty<String> getFlags();
+        Property<Boolean> getBuildCacheEnabled();
+        Property<Boolean> getConfigurationCacheActive();
     }
 
     private static final Pattern CHANGED_INPUT = Pattern.compile(
@@ -70,7 +72,7 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
     private static final Pattern COMMIT_HEX = Pattern.compile("[a-f0-9]{40,64}");
     private static final Pattern PROP_KEY = Pattern.compile("[A-Za-z_][A-Za-z0-9_.-]{0,79}");
     private static final String PROJECTS_HEADER = "# GradleLens included projects v1";
-    private static final String COLLECTOR_VERSION = "0.2.0";
+    private static final String COLLECTOR_VERSION = "0.3.0";
 
     // Configuration cache replays parameters. Identity and timestamps must be runtime observations.
     private final String id = UUID.randomUUID().toString();
@@ -106,9 +108,40 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
         if (lower.contains("previously") && lower.contains("failed")) return "Previous execution failed";
         if (lower.contains("output") && lower.contains("removed")) return "Output removed";
         if (lower.contains("input")) return "Input changed";
-        if (lower.contains("no outputs")) return "No declared outputs";
+        if (lower.contains("no outputs") || lower.contains("not declared any outputs")) return "No declared outputs";
         if (lower.contains("implementation")) return "Implementation changed";
         return "Other execution reason";
+    }
+
+    private static String ineligibleCacheReason(List<String> rawReasons) {
+        for (String text : rawReasons) {
+            if (text == null) {
+                continue;
+            }
+            String lower = text.toLowerCase(Locale.ROOT);
+            if (lower.contains("not declared any outputs") || lower.contains("no outputs")) {
+                return "No declared outputs";
+            }
+            if (lower.contains("overlapping") || lower.contains("exclusive access")) {
+                return "Overlapping outputs";
+            }
+            if (lower.contains("caching has not been enabled")) {
+                return "Caching not enabled for task";
+            }
+            if (lower.contains("caching has been disabled")
+                    || lower.contains("caching disabled")
+                    || lower.contains("do not cache")
+                    || lower.contains("donotcacheif")) {
+                return "Caching disabled for task";
+            }
+            if (lower.contains("not cacheable")) {
+                return "Task not cacheable";
+            }
+            if (lower.contains("unknown implementation")) {
+                return "Unknown task implementation";
+            }
+        }
+        return null;
     }
 
     private List<Map<String, Object>> scripts(File root) throws Exception {
@@ -254,6 +287,30 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
                     }
                 }
             }
+            String cacheEligibility;
+            String cacheEligibilityReason;
+            String ineligibleReason = ineligibleCacheReason(rawReasons);
+            if ("fromCache".equals(status)) {
+                cacheEligibility = "cacheable";
+                cacheEligibilityReason = "Restored from build cache";
+            } else if (ineligibleReason != null) {
+                cacheEligibility = "ineligible";
+                cacheEligibilityReason = ineligibleReason;
+            } else {
+                Params p = getParameters();
+                boolean ccActive = Boolean.TRUE.equals(p.getConfigurationCacheActive().getOrElse(false));
+                Boolean buildCacheEnabled = p.getBuildCacheEnabled().getOrNull();
+                // On configuration-cache reuse, StartParameter.isBuildCacheEnabled() can replay the storing build's value.
+                if (!ccActive && Boolean.FALSE.equals(buildCacheEnabled)) {
+                    cacheEligibility = "disabled";
+                    cacheEligibilityReason = "Build cache disabled for this build";
+                } else {
+                    cacheEligibility = "unknown";
+                    cacheEligibilityReason = ccActive
+                            ? "Unconfirmed with configuration cache"
+                            : "Cache eligibility not exposed by task event";
+                }
+            }
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("path", taskEvent.getDescriptor().getTaskPath());
             row.put("result", status);
@@ -262,6 +319,8 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
             row.put("incremental", incremental);
             row.put("reasons", new ArrayList<>(mappedReasons));
             row.put("changedInputs", new ArrayList<>(changedInputs));
+            row.put("cacheEligibility", cacheEligibility);
+            row.put("cacheEligibilityReason", cacheEligibilityReason);
             rows.add(row);
         } catch (Exception ignored) {
             incomplete = true;

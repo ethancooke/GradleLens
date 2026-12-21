@@ -49,7 +49,7 @@ struct BuildDetailView: View {
                     if let supplement { SupportingEvidenceView(evidence: supplement) }
                 }
                 .sheet(item: $inspected) { task in
-                    TaskInspector(viewModel: viewModel, task: task, record: detail.record)
+                    TaskInspectorSheet(viewModel: viewModel, task: task, record: detail.record)
                 }
             } else if viewModel.isIndexing || viewModel.isLoading {
                 ProgressView("Reading local evidence…")
@@ -179,6 +179,7 @@ struct BuildDetailView: View {
 
     private func summary(_ report: ProfileReport) -> some View {
         let counts = report.taskCountsByResult
+        let eligibility = CacheEligibilitySummary(tasks: report.tasks)
         return RunPanel {
             Text("Task outcomes · \(report.tasks.count)").font(.headline)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 94))], alignment: .leading, spacing: 12) {
@@ -186,19 +187,48 @@ struct BuildDetailView: View {
                     RunMetric(type.displayName, "\(counts[type, default: 0])")
                 }
             }
+            Divider()
+            HStack(alignment: .firstTextBaseline) {
+                Text("Cache eligibility").font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("Hits (FROM-CACHE): \(eligibility.observedCacheHits)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 108))], alignment: .leading, spacing: 12) {
+                if eligibility.cacheable > 0 {
+                    RunMetric(CacheEligibility.cacheable.displayName, "\(eligibility.cacheable)")
+                }
+                if eligibility.disabled > 0 {
+                    RunMetric(CacheEligibility.disabled.displayName, "\(eligibility.disabled)")
+                }
+                if eligibility.ineligible > 0 {
+                    RunMetric(CacheEligibility.ineligible.displayName, "\(eligibility.ineligible)")
+                }
+                if eligibility.unknown > 0 {
+                    RunMetric(CacheEligibility.unknown.displayName, "\(eligibility.unknown)")
+                }
+            }
+            Text("UP-TO-DATE reuses existing outputs and never counts as a cache hit. Execution alone does not prove a cache miss.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private func taskList(_ report: ProfileReport) -> some View {
         let query = viewModel.taskSearch
         let rows = report.tasksByDuration.filter {
-            (result == nil || $0.result == result) && (query.isEmpty || $0.path.localizedCaseInsensitiveContains(query)
-                || $0.reasons.joined().localizedCaseInsensitiveContains(query))
+            (result == nil || $0.result == result) && (query.isEmpty
+                || $0.path.localizedCaseInsensitiveContains(query)
+                || $0.reasons.joined().localizedCaseInsensitiveContains(query)
+                || ($0.cacheEligibility?.displayName.localizedCaseInsensitiveContains(query) ?? false)
+                || ($0.cacheEligibilityReason?.localizedCaseInsensitiveContains(query) ?? false))
         }
         return RunPanel {
             Text("Tasks · \(rows.count)").font(.headline)
             HStack {
-                TextField("Filter by task or reason", text: $viewModel.taskSearch).textFieldStyle(.roundedBorder)
+                TextField("Filter by task, reason, or cache eligibility", text: $viewModel.taskSearch).textFieldStyle(.roundedBorder)
                 Picker("Result", selection: $result) {
                     Text("All outcomes").tag(TaskResult?.none)
                     ForEach(TaskResult.allCases) { type in Text(type.displayName).tag(Optional(type)) }
@@ -206,14 +236,25 @@ struct BuildDetailView: View {
             }
             LazyVStack(spacing: 10) {
                 ForEach(rows) { task in
+                    let effectiveEligibility: CacheEligibility = task.result == .fromCache
+                        ? .cacheable
+                        : (task.cacheEligibility ?? .unknown)
                     Button { inspected = task } label: {
                         HStack {
-                            VStack(alignment: .leading) {
+                            VStack(alignment: .leading, spacing: 2) {
                                 Text(task.path).font(.body.monospaced()).lineLimit(1).truncationMode(.middle)
-                                if let reason = task.reasons.first { Text(reason).font(.caption).foregroundStyle(.secondary) }
+                                if let reason = task.reasons.first {
+                                    Text(reason).font(.caption).foregroundStyle(.secondary)
+                                }
+                                if let cacheReason = task.cacheEligibilityReason, cacheReason != task.reasons.first {
+                                    Text("Cache: \(cacheReason)").font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                             Spacer()
                             Text(DurationFormat.display(task.duration)).monospacedDigit().fixedSize()
+                            if task.cacheEligibility != nil || task.result == .fromCache {
+                                CacheEligibilityBadge(eligibility: effectiveEligibility).fixedSize()
+                            }
                             TaskResultBadge(result: task.result).fixedSize()
                             Image(systemName: "chevron.right").foregroundStyle(.tertiary)
                         }.contentShape(Rectangle())
@@ -322,6 +363,85 @@ struct BuildDetailView: View {
                     LabeledContent(item.name, value: DurationFormat.display(item.duration))
                 }
             }
+        }
+    }
+}
+
+private struct TaskInspectorSheet: View {
+    let viewModel: AppViewModel
+    let task: ProfileTask
+    let record: BuildRecord
+
+    private var effectiveEligibility: CacheEligibility {
+        task.result == .fromCache ? .cacheable : (task.cacheEligibility ?? .unknown)
+    }
+
+    private var eligibilityNote: String {
+        switch task.result {
+        case .fromCache:
+            "Restored from a build cache entry. Cache location is not reported by task events."
+        case .upToDate:
+            "Existing outputs were reused locally. UP-TO-DATE never counts as a build cache hit."
+        case .executed:
+            "Execution alone does not prove a build cache miss without cache lookup evidence."
+        default:
+            "Cache eligibility reflects only categorized evidence exposed by Gradle's public task events."
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            TaskInspector(viewModel: viewModel, task: task, record: record)
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Cache eligibility")
+                        .font(.subheadline.weight(.semibold))
+                    CacheEligibilityBadge(eligibility: effectiveEligibility)
+                    if let reason = task.cacheEligibilityReason {
+                        Text(reason)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                Text(eligibilityNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(
+                "Cache eligibility: \(effectiveEligibility.displayName). "
+                + (task.cacheEligibilityReason.map { "\($0). " } ?? "")
+                + eligibilityNote
+            )
+        }
+        .frame(width: 580)
+    }
+}
+
+private struct CacheEligibilityBadge: View {
+    let eligibility: CacheEligibility
+
+    var body: some View {
+        Text(eligibility.displayName)
+            .font(.caption.weight(.medium))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.14), in: Capsule())
+            .foregroundStyle(color)
+            .accessibilityLabel("Cache eligibility: \(eligibility.displayName)")
+    }
+
+    private var color: Color {
+        switch eligibility {
+        case .cacheable: .teal
+        case .disabled: .orange
+        case .ineligible: .purple
+        case .unknown: .secondary
         }
     }
 }

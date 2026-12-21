@@ -1,0 +1,79 @@
+import javax.inject.Inject
+import org.gradle.api.Plugin
+import org.gradle.api.configuration.BuildFeatures
+import org.gradle.api.invocation.Gradle
+import org.gradle.api.provider.Property
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
+import org.gradle.build.event.BuildEventsListenerRegistry
+import org.gradle.tooling.events.FinishEvent
+import org.gradle.tooling.events.OperationCompletionListener
+import org.gradle.tooling.events.task.TaskExecutionResult
+import org.gradle.tooling.events.task.TaskFinishEvent
+import org.gradle.tooling.events.task.TaskSkippedResult
+import org.gradle.tooling.events.task.TaskSuccessResult
+
+abstract class CacheEligibilityProbeService implements BuildService<Params>, OperationCompletionListener {
+    interface Params extends BuildServiceParameters {
+        Property<Boolean> getStartBuildCacheEnabled()
+        Property<Boolean> getFeatureConfigCacheActive()
+    }
+
+    @Override
+    void onFinish(FinishEvent event) {
+        if (!(event instanceof TaskFinishEvent)) return
+        def taskEvent = (TaskFinishEvent) event
+        def result = taskEvent.result
+        def fromCache = null
+        def upToDate = null
+        def executionReasons = null
+        def incremental = null
+        def skipMessage = null
+        def isActionable = null
+        if (result instanceof TaskSuccessResult) {
+            fromCache = result.isFromCache()
+            upToDate = result.isUpToDate()
+        }
+        if (result instanceof TaskExecutionResult) {
+            incremental = result.isIncremental()
+            executionReasons = result.getExecutionReasons()
+        }
+        if (result instanceof TaskSkippedResult) {
+            skipMessage = result.getSkipMessage()
+        }
+        println "PROBE_TASK path=${taskEvent.descriptor.taskPath} " +
+            "startBuildCache=${parameters.startBuildCacheEnabled.orNull} " +
+            "featureCC=${parameters.featureConfigCacheActive.orNull} " +
+            "type=${result.class.simpleName} " +
+            "fromCache=${fromCache} upToDate=${upToDate} " +
+            "incremental=${incremental} skipMessage=${skipMessage} " +
+            "reasons=${executionReasons}"
+    }
+}
+
+abstract class CacheEligibilityProbePlugin implements Plugin<Gradle> {
+    private final BuildEventsListenerRegistry registry
+    private final BuildFeatures features
+
+    @Inject
+    CacheEligibilityProbePlugin(BuildEventsListenerRegistry registry, BuildFeatures features) {
+        this.registry = registry
+        this.features = features
+    }
+
+    @Override
+    void apply(Gradle gradle) {
+        def start = gradle.startParameter
+        def sbc = start.isBuildCacheEnabled()
+        def ccActive = features.configurationCache.active.orElse(false)
+        def bfMethods = BuildFeatures.methods.findAll { it.declaringClass == BuildFeatures }.collect { it.name }.sort()
+        println "PROBE_CONFIG buildFeatures=${bfMethods} startBuildCache=${sbc} featureCC=${ccActive.get()}"
+        def service = gradle.sharedServices.registerIfAbsent('cacheEligibilityProbe', CacheEligibilityProbeService) {
+            it.parameters.startBuildCacheEnabled.set(sbc)
+            it.parameters.featureConfigCacheActive.set(ccActive)
+        }
+        registry.onTaskCompletion(service)
+    }
+}
+
+apply plugin: CacheEligibilityProbePlugin

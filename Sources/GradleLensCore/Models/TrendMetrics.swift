@@ -149,6 +149,27 @@ public struct TrendDashboard: Sendable {
     public let included: Int
     public let profiles: Bool
     public let cumulativeTime: Double
+    public let cacheTrends: CacheTrendSummary?
+
+    public init(
+        volume: [BuildVolume],
+        series: [MetricSeries],
+        tasks: [String],
+        anchor: BuildRecord?,
+        included: Int,
+        profiles: Bool,
+        cumulativeTime: Double,
+        cacheTrends: CacheTrendSummary? = nil
+    ) {
+        self.volume = volume
+        self.series = series
+        self.tasks = tasks
+        self.anchor = anchor
+        self.included = included
+        self.profiles = profiles
+        self.cumulativeTime = cumulativeTime
+        self.cacheTrends = cacheTrends
+    }
 
     public static func measurements(_ detail: BuildDetail, task: String? = nil) -> [TrendMetric: Double] {
         let run = detail.record
@@ -205,11 +226,15 @@ extension BuildHistoryStore {
         }
         var data: [TrendMetric: [UUID: Double]] = [:]
         var paths = Set<String>()
+        var matchedDetails: [BuildDetail] = []
         for run in matched {
             try Task.checkCancellation()
             let detail = try self.detail(for: run)
-            if !profiles, let report = detail.report {
-                paths.formUnion(report.tasks.map(\.path))
+            if !profiles {
+                matchedDetails.append(detail)
+                if let report = detail.report {
+                    paths.formUnion(report.tasks.map(\.path))
+                }
             }
             for (metric, value) in TrendDashboard.measurements(detail, task: task) {
                 data[metric, default: [:]][run.id] = value
@@ -226,7 +251,10 @@ extension BuildHistoryStore {
             counts[bucket, default: [:]][run.outcome, default: 0] += 1
         }
         let volume = counts.map { BuildVolume(interval: $0.key, outcomes: $0.value) }.sorted { $0.id < $1.id }
+        let cacheTrends = (!profiles && !matchedDetails.isEmpty)
+            ? CacheTrendAnalyzer.analyze(details: matchedDetails)
+            : nil
         return TrendDashboard(volume: volume, series: series, tasks: paths.sorted(), anchor: matched.last, included: matched.count,
-                              profiles: profiles, cumulativeTime: matched.reduce(0) { $0 + $1.duration })
+                              profiles: profiles, cumulativeTime: matched.reduce(0) { $0 + $1.duration }, cacheTrends: cacheTrends)
     }
 }

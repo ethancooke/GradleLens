@@ -1,0 +1,141 @@
+import org.gradle.api.Plugin
+import org.gradle.api.invocation.Gradle
+import org.gradle.api.provider.Property
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
+import org.gradle.build.event.BuildEventsListenerRegistry
+import org.gradle.caching.local.DirectoryBuildCache
+import org.gradle.tooling.events.FinishEvent
+import org.gradle.tooling.events.OperationCompletionListener
+import org.gradle.tooling.events.task.TaskFinishEvent
+import org.gradle.tooling.events.task.TaskOperationDescriptor
+import org.gradle.tooling.events.task.TaskSuccessResult
+import javax.inject.Inject
+
+// Lab-only probe using strictly public Gradle APIs to inspect what cache-operation data is exposed.
+abstract class CacheOpsProbeService implements BuildService<CacheOpsProbeService.Params>, OperationCompletionListener {
+    interface Params extends BuildServiceParameters {
+        Property<String> getScenario()
+    }
+
+    private static List<String> cacheRelatedMethods(Class<?> type) {
+        def pattern = ~/(?i)(cache|key|origin|archive|store|load|remote|local|hit|miss)/
+        return type.getMethods()
+            .findAll { it.name =~ pattern }
+            .collect { "${type.simpleName}.${it.name}(${it.parameterTypes.collect { p -> p.simpleName }.join(',')}) -> ${it.returnType.simpleName}" }
+            .sort()
+            .unique()
+    }
+
+    @Override
+    void onFinish(FinishEvent event) {
+        if (!(event instanceof TaskFinishEvent)) return
+        def taskEvent = (TaskFinishEvent) event
+        def desc = taskEvent.descriptor
+        def result = taskEvent.result
+        def success = (result instanceof TaskSuccessResult) ? (TaskSuccessResult) result : null
+        def reasons = (success?.executionReasons ?: []).collect { it.replace('|', ' ') }.join(';')
+        def durationMs = result.endTime - result.startTime
+
+        def deps = ""
+        try {
+            deps = desc.dependencies.collect { (it instanceof TaskOperationDescriptor) ? it.taskPath : "<other>" }.sort().join(',')
+        } catch (Exception e) {
+            deps = "<${e.class.simpleName}>"
+        }
+
+        println("CACHE_PROBE_TASK scenario=${parameters.scenario.get()}"
+            + "|task=${desc.taskPath}"
+            + "|fromCache=${success?.isFromCache()}"
+            + "|upToDate=${success?.isUpToDate()}"
+            + "|incremental=${success?.isIncremental()}"
+            + "|durationMs=${durationMs}"
+            + "|startMs=${result.startTime}"
+            + "|endMs=${result.endTime}"
+            + "|deps=${deps}"
+            + "|reasons=${reasons}")
+
+        if (success != null) {
+            def exposed = []
+            exposed.addAll(cacheRelatedMethods(TaskFinishEvent.class))
+            exposed.addAll(cacheRelatedMethods(desc.class))
+            exposed.addAll(cacheRelatedMethods(success.class))
+            exposed.addAll(cacheRelatedMethods(TaskOperationDescriptor.class))
+            exposed.addAll(cacheRelatedMethods(TaskSuccessResult.class))
+            exposed = exposed.sort().unique()
+            println("CACHE_PROBE_API task=${desc.taskPath}|methods=${exposed.join(',')}")
+        }
+    }
+}
+
+abstract class CacheOpsProbePlugin implements Plugin<Gradle> {
+    private final BuildEventsListenerRegistry registry
+
+    @Inject
+    CacheOpsProbePlugin(BuildEventsListenerRegistry registry) {
+        this.registry = registry
+    }
+
+    @Override
+    void apply(Gradle gradle) {
+        def scenario = gradle.startParameter.projectProperties.getOrDefault('probeScenario', 'unknown')
+
+        def registryMethods = BuildEventsListenerRegistry.class.getMethods()
+            .collect { "${it.name}(${it.parameterTypes.collect { p -> p.simpleName }.join(',')})" }
+            .sort()
+            .unique()
+        println("CACHE_PROBE_REGISTRY methods=${registryMethods.join(',')}")
+
+        def internalListenerPkg = "unknown"
+        def internalListenerExists = false
+        try {
+            def cls = Class.forName("org.gradle.internal.operations.BuildOperationListener")
+            internalListenerExists = true
+            internalListenerPkg = cls.package?.name ?: "none"
+        } catch (Throwable ignored) {
+            internalListenerExists = false
+        }
+        println("CACHE_PROBE_INTERNAL buildOperationListenerExists=${internalListenerExists}|package=${internalListenerPkg}")
+
+        def opTypes = [
+            "org.gradle.caching.internal.operations.BuildCacheLocalLoadBuildOperationType",
+            "org.gradle.caching.internal.operations.BuildCacheLocalStoreBuildOperationType",
+            "org.gradle.caching.internal.operations.BuildCacheRemoteLoadBuildOperationType",
+            "org.gradle.caching.internal.operations.BuildCacheRemoteStoreBuildOperationType"
+        ]
+        opTypes.each { fqn ->
+            def exists = false
+            def pkg = "absent"
+            try {
+                def c = Class.forName(fqn)
+                exists = true
+                pkg = c.package?.name ?: "none"
+            } catch (Throwable ignored) {}
+            println("CACHE_PROBE_OP_TYPE name=${fqn}|exists=${exists}|package=${pkg}|isInternal=${pkg.contains('.internal.')}")
+        }
+
+        gradle.settingsEvaluated { settings ->
+            def bc = settings.buildCache
+            def local = bc.local
+            def remote = bc.remote
+            def localDirConfigured = (local instanceof DirectoryBuildCache) && (local.directory != null)
+            // Never log remote URLs or credentials — only class/enabled/push flags.
+            def remoteType = remote != null ? remote.class.simpleName : "none"
+            println("CACHE_PROBE_CONFIG scenario=${scenario}"
+                + "|localEnabled=${local.enabled}"
+                + "|localPush=${local.push}"
+                + "|localDirConfigured=${localDirConfigured}"
+                + "|remotePresent=${remote != null}"
+                + "|remoteEnabled=${remote?.enabled ?: false}"
+                + "|remotePush=${remote?.push ?: false}"
+                + "|remoteType=${remoteType}")
+        }
+
+        def service = gradle.sharedServices.registerIfAbsent("cacheOpsProbe", CacheOpsProbeService) {
+            it.parameters.scenario.set(scenario)
+        }
+        registry.onTaskCompletion(service)
+    }
+}
+
+apply plugin: CacheOpsProbePlugin

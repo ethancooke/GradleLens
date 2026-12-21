@@ -35,6 +35,8 @@ struct EventParser {
         let incremental: Bool?
         let reasons: [String]
         let changedInputs: [String]?
+        let cacheEligibility: CacheEligibility?
+        let cacheEligibilityReason: String?
     }
 
     func parse(_ data: Data, path: String, project: String) throws -> BuildDetail {
@@ -108,10 +110,22 @@ struct EventParser {
             throw GradleLensError.io("Invalid task times, duplicate identities or inconsistent run bounds.")
         }
         let tasks = event.tasks.map { row in
-            ProfileTask(path: row.path, duration: Double(row.endMs - row.startMs) / 1000,
-                        result: row.result, startOffset: Double(row.startMs - start) / 1000,
-                        reasons: row.reasons, incremental: row.incremental,
-                        changedInputs: row.changedInputs?.prefix(16).filter(BuildTrace.safeName))
+            let eligibility: CacheEligibility?
+            let eligibilityReason: String?
+            if row.result == .fromCache {
+                eligibility = .cacheable
+                eligibilityReason = CacheEligibility.sanitizedReason(row.cacheEligibilityReason)
+                    ?? "Restored from build cache"
+            } else {
+                eligibility = row.cacheEligibility
+                eligibilityReason = CacheEligibility.sanitizedReason(row.cacheEligibilityReason)
+            }
+            return ProfileTask(path: row.path, duration: Double(row.endMs - row.startMs) / 1000,
+                               result: row.result, startOffset: Double(row.startMs - start) / 1000,
+                               reasons: row.reasons, incremental: row.incremental,
+                               changedInputs: row.changedInputs?.prefix(16).filter(BuildTrace.safeName),
+                               cacheEligibility: eligibility,
+                               cacheEligibilityReason: eligibilityReason)
         }
         let trace = BuildTrace(properties: event.projectProperties, scripts: event.scripts)
         let basis: TimingBasis = client != nil ? .client : tasks.isEmpty ? .unavailable : .span

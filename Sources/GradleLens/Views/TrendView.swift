@@ -37,6 +37,9 @@ struct TrendView: View {
                                     Text("No matching measurements. Check the source, branch and date range or capture a successful run.")
                                         .foregroundStyle(.secondary)
                                 }
+                                if let cacheTrends = dashboard.cacheTrends {
+                                    cacheAndReuse(cacheTrends)
+                                }
                                 if !dashboard.volume.isEmpty { volume(dashboard) }
                                 runs(snapshot, dashboard: dashboard).id("runs")
                             } else if let problem {
@@ -218,6 +221,100 @@ struct TrendView: View {
             Text("P50 is the median. P90 and P99 mark the upper 10% and 1%. Calculated from individual samples with linear interpolation. A run without the measurement is omitted.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    private func cacheAndReuse(_ summary: CacheTrendSummary) -> some View {
+        RunPanel {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Cache & reuse trends").font(.headline)
+                Text("Task reuse and build cache hit rate are reported separately.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 14)], alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Task reuse").font(.caption).foregroundStyle(.secondary)
+                    if let reuse = summary.reuseRatePercent {
+                        Text("\(formatPercent(reuse.p50)) median")
+                            .font(.title3.monospacedDigit().weight(.medium))
+                        Text("P90 \(formatPercent(reuse.p90)) · P99 \(formatPercent(reuse.p99))")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    } else {
+                        Text("—").font(.title3.weight(.medium)).foregroundStyle(.secondary)
+                    }
+                    Text("\(summary.reuseSampleCount.formatted()) of \(summary.totalRuns.formatted()) runs (\(formatCoverage(summary.reuseCoverage)))")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text("Up-to-date plus from-cache tasks as a share of executed, up-to-date and from-cache tasks.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(.background.tertiary, in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityElement(children: .combine)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Cache hit rate").font(.caption).foregroundStyle(.secondary)
+                    if let hitRate = summary.hitRatePercent {
+                        let lookups = summary.observedHitCount + summary.observedMissCount
+                        Text("\(formatPercent(hitRate.p50)) median")
+                            .font(.title3.monospacedDigit().weight(.medium))
+                        Text("P90 \(formatPercent(hitRate.p90)) · P99 \(formatPercent(hitRate.p99))")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Text("\(summary.observedHitCount.formatted()) hits / \(lookups.formatted()) observed lookups")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Text("\(summary.hitRateSampleCount.formatted()) of \(summary.totalRuns.formatted()) runs (\(formatCoverage(summary.hitRateCoverage)))")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    } else {
+                        Text("Unavailable").font(.title3.weight(.medium)).foregroundStyle(.secondary)
+                        Text("\(summary.hitRateSampleCount.formatted()) of \(summary.totalRuns.formatted()) runs (\(formatCoverage(summary.hitRateCoverage)))")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Text(summary.hitRateUnavailableReason ?? "Cache misses are not observed in these runs.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(.background.tertiary, in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityElement(children: .combine)
+            }
+
+            if let saving = summary.estimatedWorkSaving {
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text("Estimated task work saved").font(.subheadline.weight(.semibold))
+                        Text("Estimate")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(.orange.opacity(0.15), in: Capsule())
+                    }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 10)], alignment: .leading, spacing: 10) {
+                        RunMetric("Total work saved", DurationFormat.display(saving.totalWorkSaved))
+                        RunMetric("Median per run", DurationFormat.display(saving.perRunMedianWorkSaved))
+                        RunMetric("Comparable tasks", saving.comparableTaskCount.formatted())
+                        if saving.unmatchedRestoredTaskCount > 0 {
+                            RunMetric("Excluded restored", saving.unmatchedRestoredTaskCount.formatted())
+                        }
+                    }
+                    Label(saving.uncertaintyLabel, systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private func formatPercent(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0...1))) + "%"
+    }
+
+    private func formatCoverage(_ value: Double) -> String {
+        value.formatted(.percent.precision(.fractionLength(0)))
     }
 
     private func volume(_ dashboard: TrendDashboard) -> some View {

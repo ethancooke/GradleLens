@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "runID": "20260000-0000-4000-8000-000000000201",
+  "coverage": "Observed",
+  "operations": [
+    {
+      "taskPath": ":feature:compileKotlin",
+      "kind": "load",
+      "location": "local",
+      "outcome": "miss",
+      "cacheKey": "11112222333344445555666677778888",
+      "duration": 0.006
+    },
+    {
+      "taskPath": ":feature:compileKotlin",
+      "kind": "load",
+      "location": "remote",
+      "outcome": "hit",
+      "cacheKey": "11112222333344445555666677778888",
+      "duration": 0.418,
+      "archiveSizeBytes": 524288
+    },
+    {
+      "taskPath": ":ui:compileKotlin",
+      "kind": "load",
+      "location": "local",
+      "outcome": "miss",
+      "cacheKey": "9999aaaabbbbccccddddeeeeffff0000",
+      "duration": 0.005
+    },
+    {
+      "taskPath": ":ui:compileKotlin",
+      "kind": "load",
+      "location": "remote",
+      "outcome": "failed",
+      "cacheKey": "9999aaaabbbbccccddddeeeeffff0000",
+      "duration": 5.002,
+      "errorCategory": "timeout"
+    },
+    {
+      "taskPath": ":ui:compileKotlin",
+      "kind": "store",
+      "location": "remote",
+      "outcome": "stored",
+      "cacheKey": "9999aaaabbbbccccddddeeeeffff0000",
+      "duration": 0.275,
+      "archiveSizeBytes": 262144
+    }
+  ]
+}
