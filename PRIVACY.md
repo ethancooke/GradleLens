@@ -21,6 +21,12 @@ New records live in `<project>/.gradle/gradlelens/runs/`. They include run IDs, 
 
 Raw console output, test assertions, stack traces and searchable line links are off by default (`PrivateDiagnosticsPolicy.defaultOff`) and require separate per-category opt-in. Before any opted-in diagnostic text is stored locally or exported, `DiagnosticRedactor` strips credentials, Bearer/Basic headers, URL credentials and sensitive query strings, PEM private keys, cloud/API tokens, JWTs and user home paths, enforces per-entry and total byte caps, applies retention expiry and supports explicit removal or full purge.
 
+## Sharing, deep links and local MCP access
+
+- **Portable scans:** Exporting previews exactly what will leave the history store and defaults to a sanitized selection (`PortableScanSelection.defaultSanitized`) stripping local checkout paths, file paths, git metadata, script traces, dependency graphs and all private diagnostics. Importing validates schema version and size (`<= 16 MiB`), rejects symlinks and malformed content, never executes code or accesses local files, and isolates shared scans outside local project baselines (`imported://`).
+- **Local deep links (`gradlelens://`):** Reopen specific runs, comparisons, tasks, tests or permitted redacted console ranges read-only. Forgotten projects, expired evidence and unpermitted console links return safe unavailable messages without launching Gradle or opening arbitrary filesystem paths.
+- **Read-only local MCP access:** Disabled by default (`MCPAccessPolicy.defaultOff`) and scoped strictly to an explicit per-project allowlist. Connected local clients can only invoke read-only `list_runs`, `compare_builds` and `query_test_outcomes` for approved projects, never receive private diagnostics or unselected project data, and lose access immediately upon revocation.
+
 ## Input and script tracing
 
 The helper extracts up to 16 filtered task input names from recognized English Gradle change reasons. It discards raw reason text, property values and input file paths. Input and task names can be sensitive. Name filters reduce exposure and cannot guarantee redaction of every sensitive identifier.
