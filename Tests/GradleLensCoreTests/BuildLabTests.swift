@@ -36,6 +36,10 @@ struct BuildLabTests {
         for run in runs.dropFirst() {
             #expect(run.context.workers == nil)
             #expect(run.context.basis == .span && run.context.exitCode == nil)
+            #expect(run.context.source == .automatic)
+            #expect(run.context.collectorVersion == ReportContract.collectorVersion)
+            #expect(run.context.coverage?.clientTiming == .missing)
+            #expect(run.context.coverage?.tasks == .observed)
             let detail = try await store.detail(for: run)
             let report = try #require(detail.report)
             #expect(report.tasks.contains { $0.path == ":tools:compileTools" })
@@ -76,7 +80,15 @@ struct BuildLabTests {
             let log = try String(contentsOf: logFile, encoding: .utf8)
             #expect(log.contains(run.outcome == .failed ? "BUILD FAILED" : "BUILD SUCCESSFUL"))
         }
-        #expect(runs.allSatisfy { $0.context.basis == .client && $0.duration > 0 && !$0.context.partial })
+        #expect(runs.allSatisfy {
+            $0.context.basis == .client && $0.duration > 0 && !$0.context.partial
+                && $0.context.source == .launcher
+                && $0.context.collectorVersion == ReportContract.collectorVersion
+                && $0.context.coverage?.clientTiming == .observed
+        })
+        #expect(runs[8].context.coverage?.tasks == .empty)
+        #expect(runs[9].context.coverage?.tasks == .empty)
+        #expect(runs[0].context.coverage?.tasks == .observed)
         #expect(runs.filter { $0.outcome == .failed }.map(\.context.exitCode) == [1, 1, 1])
         #expect(runs.allSatisfy { $0.context.workers == 3 && $0.context.flags.contains("build cache") })
         #expect(runs[3].context.flags.contains("rerun"))

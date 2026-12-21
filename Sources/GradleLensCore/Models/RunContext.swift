@@ -22,9 +22,31 @@ public struct RunContext: Hashable, Codable, Sendable {
     public var workOutcome: BuildOutcome?
     public var failedTasks: [String] = []
     public var schema: Int?
+    public var source: ReportSource?
+    public var collectorVersion: String?
+    public var coverage: EvidenceCoverage?
 
     public init(basis: TimingBasis = .client) {
         self.basis = basis
+    }
+
+    public var reportSource: ReportSource? {
+        if let source { return source }
+        switch schema {
+        case ReportContract.clientSchemaVersion: return .launcher
+        case ReportContract.workSchemaVersion: return .automatic
+        case ReportContract.legacySchemaVersion: return .legacyScan
+        default:
+            switch basis {
+            case .profile: return .profileHTML
+            case .legacy: return .legacyScan
+            case .client, .span, .unavailable: return nil
+            }
+        }
+    }
+
+    public var effectiveCoverage: EvidenceCoverage {
+        coverage ?? EvidenceCoverage.inferred(source: reportSource, basis: basis, partial: partial)
     }
 }
 

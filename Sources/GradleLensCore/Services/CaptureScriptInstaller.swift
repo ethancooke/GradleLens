@@ -23,6 +23,7 @@ public struct CaptureScriptInstaller: Sendable {
         "903e70216d6fa10d492c6d369eb9883f6226f2f6cf03a643685646f1971980b2",
         "4c88f7660008085e04722883401015151a1688fc4d9c8073d5df3b4caad9d2b2",
         "825c78487d02ba8c28016ca188b7743784f3124aa825e185883852f4c9062d63",
+        "a6b98abdc887ba752be7bd41a26aa99132a01aee2dd9bd3c0f0093ef436a8cac",
     ]
 
     private let homeDirectory: URL

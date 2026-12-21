@@ -138,13 +138,13 @@ struct BuildDetailView: View {
                 supplementButton
             }
         }
-        if row.outcome == .unknown || context.basis == .legacy || context.partial || context.schema == 2 {
+        if row.outcome == .unknown || context.basis == .legacy || context.partial || context.reportSource == .automatic {
             RunPanel {
                 Label("Evidence limits", systemImage: "info.circle").font(.headline)
                 if context.partial { Text("Incomplete or conflicting evidence. Automatic comparisons are disabled.") }
                 if context.basis == .legacy { Text("Legacy capture can include stale timing. Excluded from performance baselines.") }
                 if row.outcome == .unknown { Text("No reliable final result was recorded. A blank profile result cannot establish success.") }
-                if context.schema == 2 { Text("Outcome describes Gradle work. Client exit and end-to-end elapsed time are unavailable.") }
+                if context.reportSource == .automatic { Text("Outcome describes Gradle work. Client exit and end-to-end elapsed time are unavailable.") }
             }
         }
     }
@@ -223,7 +223,7 @@ struct BuildDetailView: View {
         RunPanel {
             Text("Run evidence").font(.headline)
             if row.outcome != .failed { supplementButton }
-            if let schema = row.context.schema, schema >= 2 {
+            if row.context.reportSource?.hasRunIdentity == true {
                 LabeledContent("Run ID", value: row.id.uuidString.lowercased()).font(.caption.monospaced())
             }
             LabeledContent("Gradle", value: row.gradleVersion ?? "Unknown")
@@ -236,7 +236,7 @@ struct BuildDetailView: View {
                     trace.properties.map { "-P" + $0 }.joined(separator: ", "))
                 Text("Only filtered command-line names are recorded. Property values and script contents are omitted.")
                     .font(.caption).foregroundStyle(.secondary)
-            } else if row.context.schema == 3 || row.context.schema == 2 {
+            } else if row.context.reportSource?.isCurrentCapture == true {
                 Text("No script trace. To compare options and script references, enable tracing in Capture a run for both builds.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -244,7 +244,7 @@ struct BuildDetailView: View {
             if let branch = row.gitBranch { LabeledContent("Branch at capture", value: branch) }
             if let commit = row.gitCommit { LabeledContent("Commit", value: String(commit.prefix(12))) }
             if !row.context.flags.isEmpty { LabeledContent("Recorded options", value: row.context.flags.joined(separator: ", ")) }
-            if let schema = row.context.schema, schema >= 2 {
+            if row.context.reportSource?.isCurrentCapture == true {
                 Text("Only recorded options are compared. Project properties, implicit defaults, machine load and daemon warmth may differ. The configuration cache flag shows activation. Inspect the console log to check reuse.")
                     .font(.caption).foregroundStyle(.secondary)
             }

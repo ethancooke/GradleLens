@@ -267,7 +267,7 @@ public actor BuildHistoryStore {
                 }
                 existing = try record(profilePath: path)
             }
-            if let existing, (row.context.schema ?? 0) >= 2, existing.id != row.id {
+            if let existing, row.context.reportSource?.hasRunIdentity == true, existing.id != row.id {
                 throw GradleLensError.io("Capture path reused with a different run ID.")
             }
             try upsertBuild(row)

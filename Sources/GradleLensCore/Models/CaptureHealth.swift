@@ -28,9 +28,9 @@ public struct CaptureHealth: Sendable {
                 missing: Bool, review: Bool, issues: [String]) {
         self.issues = issues
         self.wrapper = wrapper
-        let captures = history.filter { $0.context.schema == 2 || $0.context.schema == 3 }
+        let captures = history.filter { $0.context.reportSource?.isCurrentCapture == true }
         latest = captures.max { $0.startedAt < $1.startedAt }
-        lastTaskReport = captures.filter { $0.context.schema == 2 }.max { $0.startedAt < $1.startedAt }
+        lastTaskReport = captures.filter { $0.context.reportSource == .automatic }.max { $0.startedAt < $1.startedAt }
         partialCount = captures.filter(\.context.partial).count
         let versions = ["9.7.0", "9.7.1", "9.8.2"]
         tested = versions.contains(latest?.gradleVersion ?? "") && latest?.context.jdk?.split(separator: ".").first == "21"

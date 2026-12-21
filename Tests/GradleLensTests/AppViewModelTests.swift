@@ -44,6 +44,34 @@ struct AppViewModelTests {
         #expect(viewModel.projectStructure?.rootName == "vm-demo")
     }
 
+    @Test("Surfaces unsupported capture schemas visibly without losing valid runs")
+    func surfacesUnsupportedSchema() async throws {
+        let root = try makeTempProject(named: "vm-contract", withProfile: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runsDir = root.appendingPathComponent(".gradle/gradlelens/runs", isDirectory: true)
+        try FileManager.default.createDirectory(at: runsDir, withIntermediateDirectories: true)
+        try #"{"schemaVersion":4,"id":"99999999-8888-4777-8666-555555555555","tasks":[]}"#.write(
+            to: runsDir.appendingPathComponent("scan-future.json"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let store = try BuildHistoryStore.inMemory()
+        let viewModel = AppViewModel(
+            store: store,
+            autoImportIDERecents: false,
+            promptsForCapture: false,
+            defaults: UserDefaults(suiteName: "GradleLensTests-\(UUID().uuidString)")!
+        )
+        await viewModel.bootstrap()
+        await viewModel.openProject(at: root)
+
+        #expect(viewModel.builds.count == 1)
+        #expect(viewModel.importIssues.count == 1)
+        #expect(viewModel.importIssues[0].contains("Unsupported capture schema 4"))
+        #expect(viewModel.health.needsAttention)
+    }
+
     @Test("Filters builds by search text and outcome")
     func filterBuilds() async throws {
         let store = try BuildHistoryStore.inMemory()

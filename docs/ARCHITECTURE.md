@@ -47,6 +47,8 @@ model hops off the main actor. Stateless parsers (`ProfileReportParser`,
 
 ## Run evidence
 
+See [REPORT_CONTRACT.md](REPORT_CONTRACT.md) for the full versioned report specification (schema versions, independent collector version, run identity, time units and missing/disabled/partial/empty evidence states).
+
 The native application imports artifacts without executing builds. The user can invoke the packaged `gradlelens-run.zsh` from a Gradle root. It passes a single init script to Gradle unless the selected home already has a matching copy. The Gradle service records [task completion events](https://docs.gradle.org/current/javadoc/org/gradle/build/event/BuildEventsListenerRegistry.html). A [dataflow action](https://docs.gradle.org/current/javadoc/org/gradle/api/flow/FlowProviders.html) delivers the work result to the service through a JDK Consumer. Capturing the script-specific class as a flow parameter broke a warm daemon switching between cache modes. Keep the concurrent-client and following blocked-output cases together when testing changes to this boundary.
 
 | Input | Meaning |

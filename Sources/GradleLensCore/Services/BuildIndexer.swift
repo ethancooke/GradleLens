@@ -49,7 +49,7 @@ public actor BuildIndexer {
                           let bytes = info.fileSize, bytes <= 32 * 1024 * 1024 else {
                         throw GradleLensError.io("Expected a regular project file under 32 MB.")
                     }
-                    let stamp = "2/\(bytes)/\(info.contentModificationDate?.timeIntervalSince1970 ?? 0)"
+                    let stamp = "\(ReportContract.indexStampVersion)/\(bytes)/\(info.contentModificationDate?.timeIntervalSince1970 ?? 0)"
                     if try await store.unchanged(path: file.path, project: project.id, stamp: stamp) {
                         skipped += 1
                         continue
@@ -60,7 +60,16 @@ public actor BuildIndexer {
                     } else {
                         let report = try parser.parse(fileAt: file)
                         var context = RunContext(basis: .profile)
+                        context.source = .profileHTML
                         context.failedTasks = report.tasks.filter { $0.result == .failed }.map(\.path)
+                        let hasConfig = !report.configuration.isEmpty
+                            || (report.summary.available?.contains("Configuring Projects") == true)
+                        context.coverage = EvidenceCoverage(
+                            clientTiming: .missing,
+                            tasks: report.tasks.isEmpty ? .empty : .observed,
+                            trace: .missing,
+                            configuration: hasConfig ? .observed : .missing
+                        )
                         let row = BuildRecord(
                             projectID: project.id, startedAt: report.startedAt,
                             duration: report.summary.totalBuildTime, outcome: report.outcome,

@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 3,
+  "startMs": 1787000000000,
+  "endMs": 1787000012000,
+  "exitCode": 0,
+  "rerun": false,
+  "flags": ["build cache", "parallel"],
+  "workers": 3,
+  "events": {
+    "schemaVersion": 2,
+    "collectorVersion": "0.2.0",
+    "id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    "observedMs": 1787000011200,
+    "outcome": "succeeded",
+    "failure": null,
+    "partial": false,
+    "scriptFailed": false,
+    "requests": ["verifyShop"],
+    "exclusions": [":catalog:lint"],
+    "directory": "checkout",
+    "gradle": "9.8.2",
+    "jdk": "21.0.10",
+    "flags": ["configuration cache"],
+    "branch": "feature/contract",
+    "commit": "fedcba9876543210fedcba9876543210fedcba98",
+    "projectProperties": ["edition"],
+    "scripts": [
+      {
+        "file": "build.gradle",
+        "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "markers": [
+          {
+            "kind": "findProperty",
+            "name": "edition",
+            "line": 14
+          }
+        ]
+      }
+    ],
+    "tasks": [
+      {
+        "path": ":checkout:render",
+        "result": "executed",
+        "startMs": 1787000002000,
+        "endMs": 1787000007500,
+        "incremental": true,
+        "reasons": ["Input changed"],
+        "changedInputs": ["edition"]
+      },
+      {
+        "path": ":verifyShop",
+        "result": "executed",
+        "startMs": 1787000007600,
+        "endMs": 1787000009000,
+        "incremental": false,
+        "reasons": ["No previous execution history"],
+        "changedInputs": []
+      }
+    ]
+  }
+}

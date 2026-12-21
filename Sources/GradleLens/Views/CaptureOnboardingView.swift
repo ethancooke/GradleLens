@@ -30,7 +30,7 @@ struct CaptureOnboardingView: View {
             }
             Text("The launcher measures client elapsed time and exit status. The helper saves task timing, results, reason categories, filtered input names, Gradle and JVM settings, and available Git refs in .gradle/gradlelens/runs. It does not copy terminal output. Tested with Gradle 9.7.0, 9.7.1 and 9.8.2.")
             Text("Open the project or return to GradleLens to import the results. Without the helper, ./gradlew --profile build provides a limited timing report.")
-            if let last = viewModel.builds.first(where: { ($0.context.schema ?? 0) >= 2 }) {
+            if let last = viewModel.builds.first(where: { $0.context.reportSource?.isCurrentCapture == true }) {
                 Label("Last capture · \(last.startedAt.formatted())", systemImage: "checkmark.circle").foregroundStyle(.secondary)
             }
             HStack {

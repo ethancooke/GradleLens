@@ -162,7 +162,7 @@ abstract class GradleLensCollector : BuildService<GradleLensCollector.Params>, O
             val payload = mapOf(
                 "projectProperties" to names,
                 "scripts" to if (names != null) runCatching { scripts(root) }.getOrNull() else null,
-                "schemaVersion" to 2, "id" to id, "observedMs" to System.currentTimeMillis(),
+                "schemaVersion" to 2, "collectorVersion" to "0.2.0", "id" to id, "observedMs" to System.currentTimeMillis(),
                 "outcome" to outcome, "failure" to failure, "partial" to incomplete,
                 "scriptFailed" to scriptFailed,
                 "requests" to p.requests.get(), "exclusions" to p.exclusions.get(),

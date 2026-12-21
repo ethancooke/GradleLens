@@ -2,6 +2,7 @@ import Foundation
 
 struct EventParser {
     private struct Header: Decodable { let schemaVersion: Int }
+    private struct ClientHeader: Decodable { let events: Header }
     private struct Client: Decodable {
         let startMs, endMs: Int64
         let exitCode: Int
@@ -12,6 +13,7 @@ struct EventParser {
     }
     private struct Events: Decodable {
         let schemaVersion: Int
+        let collectorVersion: String?
         let id: UUID
         let observedMs: Int64
         let outcome: BuildOutcome
@@ -35,13 +37,24 @@ struct EventParser {
 
     func parse(_ data: Data, path: String, project: String) throws -> BuildDetail {
         let decoder = JSONDecoder()
-        let version = try decoder.decode(Header.self, from: data).schemaVersion
-        if version == 1 {
+        let version: Int
+        do {
+            version = try decoder.decode(Header.self, from: data).schemaVersion
+        } catch {
+            throw GradleLensError.io("Missing or invalid capture schema version.")
+        }
+        if version == ReportContract.legacySchemaVersion {
             let scan = try LocalScanParser().parse(data: data, sourcePath: path)
             var context = RunContext(basis: .legacy)
-            context.schema = 1
+            context.schema = ReportContract.legacySchemaVersion
+            context.source = .legacyScan
             context.exclusions = scan.excludedTasks.sorted()
             context.failedTasks = scan.tasks.filter { $0.result == .failed }.map(\.path)
+            context.coverage = EvidenceCoverage(
+                clientTiming: .missing,
+                tasks: scan.tasks.isEmpty ? .empty : .observed,
+                trace: .missing
+            )
             let record = BuildRecord(
                 projectID: project, startedAt: scan.startedAt, duration: scan.duration,
                 outcome: scan.outcome, requestedTasks: scan.requestedTasks, gradleVersion: scan.gradleVersion,
@@ -49,16 +62,32 @@ struct EventParser {
             )
             return BuildDetail(record: record, report: CaptureMerge.report(profile: nil, scan: scan), scan: scan)
         }
-        guard [2, 3].contains(version) else {
-            throw GradleLensError.io("Unsupported capture schema \(version). Update GradleLens.")
+        guard version == ReportContract.workSchemaVersion || version == ReportContract.clientSchemaVersion else {
+            throw GradleLensError.io("Unsupported capture schema \(version). Supported versions: 1–3. Update GradleLens.")
         }
-        let client = version == 3 ? try decoder.decode(Client.self, from: data) : nil
+        if version == ReportContract.clientSchemaVersion {
+            let nested: Int
+            do {
+                nested = try decoder.decode(ClientHeader.self, from: data).events.schemaVersion
+            } catch {
+                throw GradleLensError.io("Missing or invalid nested capture schema version.")
+            }
+            guard nested == ReportContract.workSchemaVersion else {
+                throw GradleLensError.io(
+                    "Unsupported nested capture schema \(nested) inside schema 3 report. Update GradleLens."
+                )
+            }
+        }
+        let client = version == ReportContract.clientSchemaVersion ? try decoder.decode(Client.self, from: data) : nil
         let event = try client?.events ?? decoder.decode(Events.self, from: data)
+        if let collectorVersion = event.collectorVersion, !ReportContract.validCollectorVersion(collectorVersion) {
+            throw GradleLensError.io("Invalid collector version in capture report.")
+        }
         let first = event.tasks.map(\.startMs).min() ?? event.observedMs
         let last = event.tasks.map(\.endMs).max() ?? event.observedMs
         let start = client?.startMs ?? first
         let end = client?.endMs ?? last
-        guard event.schemaVersion == 2, start > 0, end < 32_503_680_000_000,
+        guard event.schemaVersion == ReportContract.workSchemaVersion, start > 0, end < 32_503_680_000_000,
               start <= first, first <= last, last <= event.observedMs, event.observedMs <= (client?.endMs ?? event.observedMs),
               (client?.workers ?? 1) > 0, event.tasks.count <= 100_000,
               event.tasks.allSatisfy({ $0.startMs <= $0.endMs && !$0.path.isEmpty }),
@@ -71,9 +100,12 @@ struct EventParser {
                         reasons: row.reasons, incremental: row.incremental,
                         changedInputs: row.changedInputs?.prefix(16).filter(BuildTrace.safeName))
         }
+        let trace = BuildTrace(properties: event.projectProperties, scripts: event.scripts)
         let basis: TimingBasis = client != nil ? .client : tasks.isEmpty ? .unavailable : .span
         var context = RunContext(basis: basis)
         context.schema = version
+        context.source = client != nil ? .launcher : .automatic
+        context.collectorVersion = event.collectorVersion
         context.directory = event.directory
         context.exclusions = event.exclusions.sorted()
         context.workers = client?.workers
@@ -83,20 +115,47 @@ struct EventParser {
             context.flags.append("rerun")
         }
         context.flags.sort()
-        context.partial = event.partial || (tasks.isEmpty && event.outcome == .succeeded)
+        let emptySucceededWork = !context.flags.contains("dry run") && tasks.isEmpty && event.outcome == .succeeded
+        context.partial = event.partial || emptySucceededWork
         context.failure = event.failure
         context.scriptFailed = event.scriptFailed
         context.exitCode = client?.exitCode
         context.workOutcome = event.outcome
         context.failedTasks = tasks.filter { $0.result == .failed }.map(\.path)
         let outcome: BuildOutcome
+        let clientOutcomeConflict: Bool
         if let client {
             outcome = client.exitCode == 0 ? .succeeded : .failed
-            if event.outcome != outcome { context.partial = true }
+            clientOutcomeConflict = event.outcome != outcome
+            if clientOutcomeConflict { context.partial = true }
         } else {
             outcome = event.outcome
+            clientOutcomeConflict = false
         }
-        if outcome == .succeeded && !context.failedTasks.isEmpty { context.partial = true }
+        let failedTaskConflict = outcome == .succeeded && !context.failedTasks.isEmpty
+        if failedTaskConflict { context.partial = true }
+        let clientCoverage: EvidenceState = client != nil ? (clientOutcomeConflict ? .partial : .observed) : .missing
+        let taskCoverage: EvidenceState
+        if event.partial || emptySucceededWork || failedTaskConflict {
+            taskCoverage = .partial
+        } else if tasks.isEmpty {
+            taskCoverage = .empty
+        } else {
+            taskCoverage = .observed
+        }
+        let traceCoverage: EvidenceState
+        if let trace {
+            traceCoverage = (trace.properties.isEmpty && trace.scripts.isEmpty) ? .empty : .observed
+        } else if event.projectProperties != nil || event.scripts != nil {
+            traceCoverage = .partial
+        } else {
+            traceCoverage = .disabled
+        }
+        context.coverage = EvidenceCoverage(
+            clientTiming: clientCoverage,
+            tasks: taskCoverage,
+            trace: traceCoverage
+        )
         let record = BuildRecord(
             id: event.id, projectID: project, startedAt: Date(timeIntervalSince1970: Double(start) / 1000),
             duration: Double(end - start) / 1000, outcome: outcome,
@@ -110,7 +169,7 @@ struct EventParser {
                                     taskExecution: 0, available: []),
             configuration: [], dependencyResolution: [], artifactTransforms: [], projectTotals: [],
             tasks: tasks, declaredOutcome: outcome,
-            trace: BuildTrace(properties: event.projectProperties, scripts: event.scripts)
+            trace: trace
         )
         return BuildDetail(record: record, report: report)
     }
