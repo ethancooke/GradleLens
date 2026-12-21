@@ -64,8 +64,19 @@ done < <(find "$LAB_DIR/src" -name '*.java' -print0 | sort -z)
   "${SOURCES[@]}"
 
 "$JDK_HOME/bin/jar" \
-  --create \
+  --create --date=2020-01-01T00:00:00Z \
   --file "$OUT_JAR" \
   -C "$STAGE/classes" .
 
+python3 - "$REPO_ROOT/Sources/GradleLensCore/Resources" "$OUT_JAR" <<'PYTHON'
+import hashlib, pathlib, re, sys
+resources, output = map(pathlib.Path, sys.argv[1:])
+if output.resolve() == resources / "gradlelens-collector.jar":
+    bootstrap = resources / "gradlelens.init.gradle"
+    digest = hashlib.sha256(output.read_bytes()).hexdigest()
+    script, count = re.subn("def expectedDigest = '[0-9a-f]{64}'", f"def expectedDigest = '{digest}'", bootstrap.read_text())
+    if count != 1:
+        sys.exit("Missing unique bootstrap digest")
+    bootstrap.write_text(script)
+PYTHON
 echo "$OUT_JAR"

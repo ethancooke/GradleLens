@@ -206,5 +206,116 @@ struct CaptureCoverageAppTests {
         await viewModel.bootstrap()
         #expect(viewModel.health.state == .review)
         #expect(viewModel.health.recoveryAction == nil)
+        #expect(viewModel.health.compatibility.recoveryAction == nil)
+    }
+
+    @Test("Health surfaces compatible JDK 21, incompatible JDK 17, unknown daemon JVM, interrupted helper, and excluded project")
+    func compatibilityStatesInAppViewModel() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("GradleLens-compat-app-\(UUID().uuidString)", isDirectory: true)
+        let runsDir = root.appendingPathComponent(".gradle/gradlelens/runs", isDirectory: true)
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("GradleLens-compat-home-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: runsDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: home)
+        }
+        try "rootProject.name = \"compat-app\"".write(
+            to: root.appendingPathComponent("settings.gradle"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let installer = CaptureScriptInstaller(homeDirectory: home, environment: [:])
+        try installer.install()
+        try installer.syncIncludedProjects([root.path])
+
+        let store = try BuildHistoryStore.inMemory()
+        let viewModel = AppViewModel(
+            store: store,
+            captureInstaller: installer,
+            autoImportIDERecents: false,
+            promptsForCapture: false,
+            defaults: UserDefaults(suiteName: "GradleLensTests-\(UUID().uuidString)")!
+        )
+        await viewModel.bootstrap()
+        await viewModel.openProject(at: root)
+
+        #expect(viewModel.health.state == .configured)
+        #expect(viewModel.health.compatibility.status == .unknownJVM)
+        #expect(viewModel.health.compatibility.observedJVM == nil)
+        #expect(viewModel.health.compatibility.detail.contains("./gradlew --version"))
+
+        let report21 = """
+        {
+          "schemaVersion": 2,
+          "collectorVersion": "0.5.0",
+          "id": "aaaaaaaa-1111-4111-8111-aaaaaaaaaaa1",
+          "observedMs": 1787000010000,
+          "outcome": "succeeded",
+          "failure": null,
+          "partial": false,
+          "scriptFailed": false,
+          "requests": ["help"],
+          "exclusions": [],
+          "directory": "",
+          "gradle": "9.8.2",
+          "jdk": "21.0.10",
+          "flags": [],
+          "branch": null,
+          "commit": null,
+          "tasks": [
+            {"path": ":help", "result": "executed", "startMs": 1787000001000, "endMs": 1787000002000, "incremental": false, "reasons": [], "changedInputs": []}
+          ]
+        }
+        """
+        try report21.write(to: runsDir.appendingPathComponent("scan-jdk21.json"), atomically: true, encoding: .utf8)
+        await viewModel.refresh()
+        #expect(viewModel.health.compatibility.status == .compatible)
+        #expect(viewModel.health.compatibility.observedJVMMajor == 21)
+
+        let report17 = """
+        {
+          "schemaVersion": 2,
+          "collectorVersion": "0.5.0",
+          "id": "bbbbbbbb-2222-4222-8222-bbbbbbbbbbb2",
+          "observedMs": 1787000020000,
+          "outcome": "succeeded",
+          "failure": null,
+          "partial": false,
+          "scriptFailed": false,
+          "requests": ["help"],
+          "exclusions": [],
+          "directory": "",
+          "gradle": "9.8.2",
+          "jdk": "17.0.19",
+          "flags": [],
+          "branch": null,
+          "commit": null,
+          "tasks": [
+            {"path": ":help", "result": "executed", "startMs": 1787000011000, "endMs": 1787000012000, "incremental": false, "reasons": [], "changedInputs": []}
+          ]
+        }
+        """
+        try report17.write(to: runsDir.appendingPathComponent("scan-jdk17.json"), atomically: true, encoding: .utf8)
+        await viewModel.refresh()
+        #expect(viewModel.health.compatibility.status == .incompatibleJVM)
+        #expect(viewModel.health.compatibility.observedJVM == "17.0.19")
+        #expect(viewModel.health.compatibility.observedJVMMajor == 17)
+        #expect(viewModel.health.needsAttention)
+        #expect(viewModel.health.recoveryAction?.title == "Switch daemon JVM to Java 21+")
+
+        try installer.syncIncludedProjects([])
+        await viewModel.refresh()
+        #expect(viewModel.health.state == .scope)
+        #expect(viewModel.health.compatibility.status == .excluded)
+
+        try installer.syncIncludedProjects([root.path])
+        try FileManager.default.removeItem(at: installer.collectorJarURL())
+        await viewModel.refresh()
+        #expect(viewModel.health.state == .outdated)
+        #expect(viewModel.health.compatibility.status == .helperDamaged)
+        #expect(viewModel.health.compatibility.recoveryAction?.title == "Repair helper in Settings")
     }
 }

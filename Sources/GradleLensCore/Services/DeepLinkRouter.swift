@@ -150,23 +150,18 @@ public struct DeepLinkRouter: Sendable {
             guard let executions = detail.report?.testExecutions else {
                 return .unavailable(.evidenceExpired("Stored test results are no longer available for this run."))
             }
-            let attempts = executions
-                .filter { $0.caseKey == caseKey }
-                .sorted { lhs, rhs in
-                    if lhs.attempt != rhs.attempt {
-                        return lhs.attempt < rhs.attempt
-                    }
-                    switch (lhs.startOffset, rhs.startOffset) {
-                    case let (left?, right?) where left != right:
-                        return left < right
-                    default:
-                        return lhs.id < rhs.id
-                    }
-                }
-            guard !attempts.isEmpty else {
+            let exactMatches = executions.filter { $0.caseKey == caseKey }
+            if !exactMatches.isEmpty {
+                return .openTest(record: record, attempts: Self.sortAttempts(exactMatches))
+            }
+            let legacyMatches = executions.filter { $0.legacyCaseKey == caseKey }
+            guard !legacyMatches.isEmpty else {
                 return .unavailable(.itemNotFound("Test case was not recorded in this run."))
             }
-            return .openTest(record: record, attempts: attempts)
+            guard Set(legacyMatches.map(\.caseKey)).count == 1 else {
+                return .unavailable(.itemNotFound("Test link is ambiguous across multiple suites in this run."))
+            }
+            return .openTest(record: record, attempts: Self.sortAttempts(legacyMatches))
 
         case .consoleRange(let runID, let entryID, let startLine, let endLine):
             guard diagnosticsPolicy.effectiveSearchableLineLinksEnabled else {
@@ -217,6 +212,20 @@ public struct DeepLinkRouter: Sendable {
                 return .unavailable(.itemNotFound("No indexed console lines were found in range \(startLine)–\(endLine)."))
             }
             return .openConsoleRange(record: record, entryID: entry.id, lines: lines)
+        }
+    }
+
+    private static func sortAttempts(_ rows: [TestAttemptRecord]) -> [TestAttemptRecord] {
+        rows.sorted { lhs, rhs in
+            if lhs.attempt != rhs.attempt {
+                return lhs.attempt < rhs.attempt
+            }
+            switch (lhs.startOffset, rhs.startOffset) {
+            case let (left?, right?) where left != right:
+                return left < right
+            default:
+                return lhs.id < rhs.id
+            }
         }
     }
 

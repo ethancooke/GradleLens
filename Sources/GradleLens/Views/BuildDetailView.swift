@@ -4,84 +4,181 @@ import SwiftUI
 struct BuildDetailView: View {
     @Bindable var viewModel: AppViewModel
     @State private var inspected: ProfileTask?
-    @State private var result: TaskResult?
     @State private var supplement: SupportingEvidence?
     @State private var showSupplement = false
+    private struct AnalysisRequest: Equatable {
+        let runID: UUID
+        let history: [BuildRecord]
+    }
+
+    @State private var loadedInsights: BuildInsights?
+    private var insights: BuildInsights? {
+        loadedInsights?.run.id == viewModel.selectedBuildID ? loadedInsights : nil
+    }
+    @State private var insightIssue: String?
+    @State private var changesExpanded = false
+    @State private var tasksExpanded = false
+    @State private var testsExpanded = false
+    @State private var dependenciesExpanded = false
+    @State private var evidenceExpanded = false
+    @State private var initializedRecordID: UUID?
 
     var body: some View {
         Group {
             if let detail = viewModel.selectedDetail {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18) {
-                        if viewModel.returningToTrend {
-                            Button("Back to Trends") { viewModel.showTrends() }.buttonStyle(.link)
-                        }
-                        header(detail.record)
-                        evidence(detail.record)
-                        if detail.record.eligible {
-                            RunDiagnosis(viewModel: viewModel, record: detail.record)
-                        }
-                        if let change = viewModel.recentChange, change.canCompareDuration, change.hasTaskEvidence {
-                            highlights(change)
-                        }
-                        if let accounting = ElapsedAccounting.analyze(detail: detail) {
-                            ElapsedAccountingView(accounting: accounting)
-                        }
-                        if detail.record.context.reportSource?.isCurrentCapture == true {
-                            ConfigurationCacheView(diagnosis: ConfigurationCacheDiagnosis.from(record: detail.record))
-                        }
-                        if let report = detail.report {
-                            if !report.tasks.isEmpty {
-                                summary(report)
-                                RunPanel { TimelineView(tasks: report.tasks) { inspected = $0 } }
-                                if report.hasStartOffsets {
-                                    ParallelismView(
-                                        profile: ConcurrencyProfile(
-                                            tasks: report.tasks,
-                                            graph: ParallelismAnalysis.incompleteGraph(from: report.trace, tasks: report.tasks)
+                let diagnosis = RunDiagnosisSummary.build(
+                    detail: detail,
+                    comparison: viewModel.recentChange,
+                    insight: insights
+                )
+                let coverage = RunCoverageSummary(record: detail.record)
+                let testState = detail.report?.testExecutions.flatMap {
+                    $0.isEmpty ? nil : TestExplorerState(
+                        attempts: $0,
+                        coverageState: detail.record.context.effectiveCoverage.tests
+                    )
+                }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 16) {
+                            if viewModel.returningToTrend {
+                                Button("Back to Trends") { viewModel.showTrends() }
+                                    .buttonStyle(.link)
+                            }
+                            header(detail.record)
+                            diagnosisCard(detail: detail, summary: diagnosis, proxy: proxy)
+                            if hasChangesOrTiming(detail: detail) {
+                                SectionDisclosure(
+                                    title: "Changes & timing breakdown",
+                                    systemImage: "arrow.left.arrow.right",
+                                    detail: changesDetailLabel(detail: detail),
+                                    isExpanded: $changesExpanded
+                                ) {
+                                    if let insights {
+                                        BuildInsightsView(insights: insights, viewModel: viewModel, overview: false)
+                                    }
+                                    if let change = viewModel.recentChange, change.canCompareDuration, change.hasTaskEvidence {
+                                        highlights(change)
+                                    }
+                                    if let accounting = ElapsedAccounting.analyze(detail: detail) {
+                                        ElapsedAccountingView(accounting: accounting)
+                                    }
+                                    if detail.record.context.reportSource?.isCurrentCapture == true {
+                                        ConfigurationCacheView(diagnosis: ConfigurationCacheDiagnosis.from(record: detail.record))
+                                    }
+                                }
+                            }
+                            if let report = detail.report, !report.tasks.isEmpty {
+                                SectionDisclosure(
+                                    title: "Tasks & timeline · \(report.tasks.count)",
+                                    systemImage: "list.bullet.rectangle",
+                                    detail: tasksDetailLabel,
+                                    isExpanded: $tasksExpanded
+                                ) {
+                                    summary(report)
+                                    RunPanel { TimelineView(tasks: report.tasks) { inspected = $0 } }
+                                    if report.hasStartOffsets {
+                                        ParallelismView(
+                                            profile: ConcurrencyProfile(
+                                                tasks: report.tasks,
+                                                graph: ParallelismAnalysis.incompleteGraph(from: report.trace, tasks: report.tasks)
+                                            )
                                         )
+                                    }
+                                    taskList(report)
+                                }
+                                .id("tasks-section")
+                            }
+                            if let testExecutions = detail.report?.testExecutions, !testExecutions.isEmpty, let testState {
+                                SectionDisclosure(
+                                    title: "Tests · \(testState.cases.count)",
+                                    systemImage: "checkmark.diamond",
+                                    detail: testsDetailLabel(testState),
+                                    isExpanded: $testsExpanded
+                                ) {
+                                    TestExplorerView(
+                                        attempts: testExecutions,
+                                        coverageState: detail.record.context.effectiveCoverage.tests,
+                                        onSelectRun: { runID in
+                                            Task { await viewModel.selectBuild(runID) }
+                                        }
                                     )
                                 }
-                                taskList(report)
+                                .id("tests-section")
                             }
-                            if let testExecutions = report.testExecutions, !testExecutions.isEmpty {
-                                TestExplorerView(
-                                    attempts: testExecutions,
-                                    onSelectRun: { runID in
-                                        Task { await viewModel.selectBuild(runID) }
+                            if let report = detail.report, hasDependenciesOrProfile(report) {
+                                SectionDisclosure(
+                                    title: "Dependencies & profile breakdown",
+                                    systemImage: "shippingbox",
+                                    detail: dependenciesDetailLabel(report),
+                                    isExpanded: $dependenciesExpanded
+                                ) {
+                                    if let dependencyGraphs = report.dependencyGraphs {
+                                        DependencyExplorerView(
+                                            graphs: dependencyGraphs,
+                                            coverage: detail.record.context.effectiveCoverage.dependencies
+                                        )
                                     }
-                                )
-                            }
-                            if let dependencyGraphs = report.dependencyGraphs {
-                                DependencyExplorerView(
-                                    graphs: dependencyGraphs,
-                                    coverage: detail.record.context.effectiveCoverage.dependencies
-                                )
-                            }
-                            if !report.dependencyResolution.isEmpty {
-                                ResolutionProfileView(
-                                    profile: ResolutionProfileParser.from(profileReport: report)
-                                )
-                            }
-                            if !report.configuration.isEmpty {
-                                ConfigurationAttributionView(
-                                    report: ConfigurationAttributionParser.fromProfileReport(report)
-                                )
-                            }
-                            if !report.summary.phases.isEmpty {
-                                RunPanel {
-                                    Text("Profile measurements").font(.headline)
-                                    PhaseBreakdownView(summary: report.summary)
-                                    breakdown("Configuration", report.configuration)
-                                    breakdown("Dependency resolution", report.dependencyResolution)
-                                    breakdown("Artifact transforms", report.artifactTransforms)
+                                    if !report.dependencyResolution.isEmpty {
+                                        ResolutionProfileView(
+                                            profile: ResolutionProfileParser.from(profileReport: report)
+                                        )
+                                    }
+                                    if !report.configuration.isEmpty {
+                                        ConfigurationAttributionView(
+                                            report: ConfigurationAttributionParser.fromProfileReport(report)
+                                        )
+                                    }
+                                    if !report.summary.phases.isEmpty {
+                                        RunPanel {
+                                            Text("Profile measurements").font(.headline)
+                                            PhaseBreakdownView(summary: report.summary)
+                                            breakdown("Configuration", report.configuration)
+                                            breakdown("Dependency resolution", report.dependencyResolution)
+                                            breakdown("Artifact transforms", report.artifactTransforms)
+                                        }
+                                    }
                                 }
                             }
-                        } else {
-                            Text("Only summary metadata remains. Task and phase comparisons are unavailable.")
+                            SectionDisclosure(
+                                title: "Run evidence & capture coverage",
+                                systemImage: "info.circle",
+                                detail: coverage.compactSummary,
+                                isExpanded: $evidenceExpanded
+                            ) {
+                                if detail.report == nil {
+                                    Text("Only summary metadata remains. Task and phase comparisons are unavailable.")
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                }
+                                sources(detail.record)
+                            }
                         }
-                        sources(detail.record)
-                    }.padding(24)
+                        .padding(24)
+                    }
+                    .onAppear {
+                        configureDisclosures(for: detail, testState: testState)
+                    }
+                    .onChange(of: detail.record.id) { _, _ in
+                        configureDisclosures(for: detail, testState: testState)
+                    }
+                    .onChange(of: viewModel.taskSearch) { _, newValue in
+                        if !newValue.isEmpty { tasksExpanded = true }
+                    }
+                    .onChange(of: viewModel.taskResultFilter) { _, newValue in
+                        if newValue != nil { tasksExpanded = true }
+                    }
+                    .task(id: AnalysisRequest(runID: detail.record.id, history: viewModel.builds)) {
+                        loadedInsights = nil
+                        insightIssue = nil
+                        guard detail.record.eligible else { return }
+                        do {
+                            let result = try await viewModel.insights(for: detail.record)
+                            if !Task.isCancelled { loadedInsights = result }
+                        } catch {
+                            if !Task.isCancelled { insightIssue = error.localizedDescription }
+                        }
+                    }
                 }
                 .sheet(isPresented: $showSupplement, onDismiss: { supplement = nil }) {
                     if let supplement { SupportingEvidenceView(evidence: supplement) }
@@ -105,8 +202,77 @@ struct BuildDetailView: View {
         }.navigationTitle(viewModel.selectedProject?.name ?? "GradleLens")
     }
 
+    private func configureDisclosures(for detail: BuildDetail, testState: TestExplorerState?) {
+        guard initializedRecordID != detail.record.id else { return }
+        initializedRecordID = detail.record.id
+        changesExpanded = false
+        dependenciesExpanded = false
+        evidenceExpanded = false
+        tasksExpanded = !viewModel.taskSearch.isEmpty || viewModel.taskResultFilter != nil
+        if let testState {
+            testsExpanded = testState.failedCount > 0 || testState.ambiguousRepeatCount > 0
+        } else {
+            testsExpanded = false
+        }
+    }
+
+    private func hasChangesOrTiming(detail: BuildDetail) -> Bool {
+        if insights != nil { return true }
+        if let change = viewModel.recentChange, change.canCompareDuration, change.hasTaskEvidence { return true }
+        if ElapsedAccounting.analyze(detail: detail) != nil { return true }
+        if detail.record.context.reportSource?.isCurrentCapture == true { return true }
+        return false
+    }
+
+    private func changesDetailLabel(detail: BuildDetail) -> String? {
+        var parts: [String] = []
+        if insights?.slow == true {
+            parts.append("Typical baseline")
+        } else if viewModel.recentChange?.baseline != nil {
+            parts.append("Previous match")
+        }
+        if ElapsedAccounting.analyze(detail: detail) != nil { parts.append("Elapsed accounting") }
+        if detail.record.context.reportSource?.isCurrentCapture == true { parts.append("Config cache") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var tasksDetailLabel: String? {
+        if !viewModel.taskSearch.isEmpty || viewModel.taskResultFilter != nil {
+            return "Filter active"
+        }
+        return "Timeline · outcomes · search"
+    }
+
+    private func testsDetailLabel(_ state: TestExplorerState) -> String {
+        var parts: [String] = []
+        if state.failedCount > 0 { parts.append("\(state.failedCount) failed") }
+        if state.ambiguousRepeatCount > 0 { parts.append("\(state.ambiguousRepeatCount) ambiguous repeat") }
+        if state.passedOnRetryCount > 0 { parts.append("\(state.passedOnRetryCount) passed on retry") }
+        if parts.isEmpty {
+            if state.passedCount > 0 { parts.append("\(state.passedCount) passed") }
+            if state.skippedCount > 0 { parts.append("\(state.skippedCount) skipped") }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func hasDependenciesOrProfile(_ report: ProfileReport) -> Bool {
+        report.dependencyGraphs != nil
+            || !report.dependencyResolution.isEmpty
+            || !report.configuration.isEmpty
+            || !report.summary.phases.isEmpty
+    }
+
+    private func dependenciesDetailLabel(_ report: ProfileReport) -> String? {
+        var parts: [String] = []
+        if report.dependencyGraphs != nil { parts.append("Dependency graph") }
+        if !report.dependencyResolution.isEmpty { parts.append("Resolution") }
+        if !report.configuration.isEmpty { parts.append("Configuration") }
+        if !report.summary.phases.isEmpty { parts.append("Phases") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     private func header(_ row: BuildRecord) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 StatusBadge(outcome: row.outcome)
                 Text(row.startedAt.runTimestamp).foregroundStyle(.secondary)
@@ -116,27 +282,183 @@ struct BuildDetailView: View {
                         viewModel.clearComparison()
                         Task { await viewModel.markForCompare(row.id) }
                     }
+                    if viewModel.recentChange?.baseline != nil {
+                        Button(row.eligible ? "Compare with previous match" : "Compare with last success") {
+                            Task { await viewModel.compareWithPrevious() }
+                        }
+                    }
                     Button("Trends for this command") { viewModel.showTrends() }
-                } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
+                } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .accessibilityLabel("Run actions")
             }
             Text(row.commandKey).font(.title.weight(.semibold)).textSelection(.enabled)
-            HStack(alignment: .firstTextBaseline) {
-                Text(row.durationLabel).font(.system(size: 32, weight: .semibold, design: .rounded)).fixedSize()
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(row.durationLabel).font(.system(size: 30, weight: .semibold, design: .rounded)).fixedSize()
                 Text(row.context.basis.rawValue).foregroundStyle(.secondary)
             }
-            if let previous = viewModel.recentChange?.baseline {
-                let delta = row.duration - previous.duration
-                let title = row.eligible ? "Compare with previous match" : "Compare with last success"
-                Button(title) { Task { await viewModel.compareWithPrevious() } }
-                    .buttonStyle(.borderedProminent)
-                if row.eligible {
-                    Text("\(DurationFormat.signed(delta)) vs \(previous.startedAt.runTimestamp) · same command and recorded settings")
+        }
+    }
+
+    private func diagnosisCard(
+        detail: BuildDetail,
+        summary: RunDiagnosisSummary,
+        proxy: ScrollViewProxy
+    ) -> some View {
+        let accent = diagnosisColor(for: summary.severity)
+        let isProminent = summary.severity == .failure
+            || summary.severity == .regression
+            || summary.severity == .missingEvidence
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: diagnosisIcon(for: summary.severity))
+                    .foregroundStyle(accent)
+                    .accessibilityHidden(true)
+                Text("Diagnosis")
+                    .font(.caption.weight(.semibold))
+                    .textCase(.uppercase)
+                    .foregroundStyle(accent)
+                Spacer()
+                Text(diagnosisBadge(for: summary.severity))
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(accent.opacity(0.14), in: Capsule())
+                    .foregroundStyle(accent)
+            }
+
+            Text(summary.headline)
+                .font(.title3.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text(summary.magnitudeOrFailure)
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !summary.evidenceLimits.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Evidence limits")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
+                    ForEach(summary.evidenceLimits, id: \.self) { limit in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("•")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                            Text(limit)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
-            } else {
-                Text("No earlier matching success. Pin a run as A to compare manually.")
+                .padding(.top, 2)
+            }
+
+            if let insightIssue {
+                Text("Baseline analysis unavailable: \(insightIssue)")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            Divider()
+
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Next check")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(summary.nextCheckDetail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                if isProminent {
+                    Button(summary.nextCheckTitle) {
+                        perform(summary.nextCheckAction, detail: detail, proxy: proxy)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityHint(summary.nextCheckDetail)
+                } else {
+                    Button(summary.nextCheckTitle) {
+                        perform(summary.nextCheckAction, detail: detail, proxy: proxy)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityHint(summary.nextCheckDetail)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(18)
+        .background(accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(accent.opacity(0.28), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Diagnosis: \(summary.headline)")
+    }
+
+    private func perform(
+        _ action: RunDiagnosisSummary.NextCheckAction,
+        detail: BuildDetail,
+        proxy: ScrollViewProxy
+    ) {
+        switch action {
+        case .compareTypical:
+            guard let insights, insights.run.id == detail.record.id else { return }
+            Task { await viewModel.compareTypical(insights) }
+        case .comparePrevious:
+            Task { await viewModel.compareWithPrevious() }
+        case .inspectFailedTests:
+            testsExpanded = true
+            withAnimation { proxy.scrollTo("tests-section", anchor: .top) }
+        case .inspectFailedTask(let path):
+            tasksExpanded = true
+            viewModel.taskSearch = path
+            if let task = detail.report?.tasks.first(where: { $0.path == path }) {
+                inspected = task
+            } else {
+                withAnimation { proxy.scrollTo("tasks-section", anchor: .top) }
+            }
+        case .inspectLogOrJUnit:
+            openSupplement()
+        case .openCaptureRun:
+            viewModel.showCaptureOnboarding = true
+        case .showTrends:
+            viewModel.showTrends()
+        }
+    }
+
+    private func diagnosisColor(for severity: RunDiagnosisSummary.Severity) -> Color {
+        switch severity {
+        case .failure: .red
+        case .regression: .orange
+        case .improvement: .green
+        case .steady: .accentColor
+        case .missingEvidence: .secondary
+        }
+    }
+
+    private func diagnosisIcon(for severity: RunDiagnosisSummary.Severity) -> String {
+        switch severity {
+        case .failure: "exclamationmark.octagon.fill"
+        case .regression: "arrow.up.right.circle.fill"
+        case .improvement: "arrow.down.right.circle.fill"
+        case .steady: "checkmark.circle"
+        case .missingEvidence: "questionmark.circle"
+        }
+    }
+
+    private func diagnosisBadge(for severity: RunDiagnosisSummary.Severity) -> String {
+        switch severity {
+        case .failure: "Failure"
+        case .regression: "Regression"
+        case .improvement: "Faster"
+        case .steady: "Steady"
+        case .missingEvidence: "Missing evidence"
         }
     }
 
@@ -160,33 +482,6 @@ struct BuildDetailView: View {
         }
     }
 
-    @ViewBuilder private func evidence(_ row: BuildRecord) -> some View {
-        let context = row.context
-        if row.outcome == .failed {
-            RunPanel {
-                Label(failureTitle(row), systemImage: "exclamationmark.octagon.fill")
-                    .font(.headline).foregroundStyle(.red)
-                ForEach(context.failedTasks, id: \.self) { path in
-                    Button(path) { viewModel.taskSearch = path; inspected = viewModel.selectedDetail?.report?.tasks.first { $0.path == path } }
-                        .buttonStyle(.link).font(.body.monospaced())
-                }
-                if let failure = context.failure { Text(failure).textSelection(.enabled) }
-                Text("Review the original build output for the error message. GradleLens omits raw logs and exception text.")
-                    .foregroundStyle(.secondary)
-                supplementButton
-            }
-        }
-        if row.outcome == .unknown || context.basis == .legacy || context.partial || context.reportSource == .automatic {
-            RunPanel {
-                Label("Evidence limits", systemImage: "info.circle").font(.headline)
-                if context.partial { Text("Incomplete or conflicting evidence. Automatic comparisons are disabled.") }
-                if context.basis == .legacy { Text("Legacy capture can include stale timing. Excluded from performance baselines.") }
-                if row.outcome == .unknown { Text("No reliable final result was recorded. A blank profile result cannot establish success.") }
-                if context.reportSource == .automatic { Text("Outcome describes Gradle work. Client exit and end-to-end elapsed time are unavailable.") }
-            }
-        }
-    }
-
     private var supplementButton: some View {
         Button("Inspect log or JUnit XML…") {
             openSupplement()
@@ -205,14 +500,6 @@ struct BuildDetailView: View {
                 } catch { viewModel.errorMessage = error.localizedDescription }
             }
         }
-    }
-
-    private func failureTitle(_ row: BuildRecord) -> String {
-        if !row.context.failedTasks.isEmpty { return "Task failure" }
-        if row.context.scriptFailed == true { return "Build script failed" }
-        if row.context.failure == "TaskSelectionException" { return "Gradle could not select a task" }
-        if row.context.workOutcome == .succeeded { return "Client failed after Gradle work completed" }
-        return "Build failed without a recorded failing task"
     }
 
     private func summary(_ report: ProfileReport) -> some View {
@@ -256,8 +543,9 @@ struct BuildDetailView: View {
 
     private func taskList(_ report: ProfileReport) -> some View {
         let query = viewModel.taskSearch
+        let selectedResult = viewModel.taskResultFilter
         let rows = report.tasksByDuration.filter {
-            (result == nil || $0.result == result) && (query.isEmpty
+            (selectedResult == nil || $0.result == selectedResult) && (query.isEmpty
                 || $0.path.localizedCaseInsensitiveContains(query)
                 || $0.reasons.joined().localizedCaseInsensitiveContains(query)
                 || ($0.cacheEligibility?.displayName.localizedCaseInsensitiveContains(query) ?? false)
@@ -267,7 +555,7 @@ struct BuildDetailView: View {
             Text("Tasks · \(rows.count)").font(.headline)
             HStack {
                 TextField("Filter by task, reason, or cache eligibility", text: $viewModel.taskSearch).textFieldStyle(.roundedBorder)
-                Picker("Result", selection: $result) {
+                Picker("Result", selection: $viewModel.taskResultFilter) {
                     Text("All outcomes").tag(TaskResult?.none)
                     ForEach(TaskResult.allCases) { type in Text(type.displayName).tag(Optional(type)) }
                 }.labelsHidden().fixedSize()
@@ -484,25 +772,35 @@ private struct CacheEligibilityBadge: View {
     }
 }
 
-private struct RunDiagnosis: View {
-    let viewModel: AppViewModel
-    let record: BuildRecord
-    @State private var insights: BuildInsights?
-    @State private var issue: String?
+private struct SectionDisclosure<Content: View>: View {
+    let title: String
+    let systemImage: String
+    var detail: String? = nil
+    @Binding var isExpanded: Bool
+    @ViewBuilder let content: Content
 
     var body: some View {
-        VStack(alignment: .leading) {
-            if let insights {
-                BuildInsightsView(insights: insights, viewModel: viewModel, overview: false)
-            } else if let issue { Text(issue).foregroundStyle(.red) }
-            else { ProgressView().controlSize(.small) }
+        DisclosureGroup(isExpanded: $isExpanded) {
+            VStack(alignment: .leading, spacing: 14) {
+                content
+            }
+            .padding(.top, 10)
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Label(title, systemImage: systemImage)
+                    .font(.headline)
+                if let detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
         }
-        .task(id: viewModel.builds) {
-            issue = nil
-            do {
-                let result = try await viewModel.insights(for: record)
-                if !Task.isCancelled { insights = result }
-            } catch { if !Task.isCancelled { issue = error.localizedDescription } }
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(.background.secondary.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(.quaternary))
     }
 }

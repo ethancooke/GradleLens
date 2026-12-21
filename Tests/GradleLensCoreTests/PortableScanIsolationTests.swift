@@ -445,4 +445,169 @@ struct PortableScanIsolationTests {
             _ = try importer.importFile(at: oversizedFile)
         }
     }
+
+    @Test("Sanitizes nested paths and credentials inside crafted external bundles on import")
+    func sanitizesCraftedBundleOnImport() throws {
+        let fakeHash = Data(repeating: 0xEF, count: 32).base64EncodedString()
+        let unsafeTraceJSON = Data("""
+        {
+          "properties": ["envName", "api_key=supersecret123"],
+          "scripts": [
+            {
+              "file": "/Users/alice/dev/secret-checkout/build.gradle.kts",
+              "sha256": "\(fakeHash)",
+              "markers": [
+                { "kind": "findProperty", "name": "envName", "line": 1 }
+              ]
+            },
+            {
+              "file": "app/build.gradle.kts",
+              "sha256": "\(fakeHash)",
+              "markers": [
+                { "kind": "findProperty", "name": "envName", "line": 4 },
+                { "kind": "dependsOn", "name": "/home/bob/work/private-app", "line": 6 }
+              ]
+            }
+          ]
+        }
+        """.utf8)
+        let unsafeTrace = try JSONDecoder().decode(BuildTrace.self, from: unsafeTraceJSON)
+
+        let report = ProfileReport(
+            sourcePath: "/Users/alice/dev/secret-checkout/build.json",
+            startedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            requestedTasks: [":app:compileKotlin", "file:///Users/alice/dev/secret-checkout/foo"],
+            summary: makeSummary(),
+            configuration: [NamedDuration(name: "/Users/alice/dev/secret-checkout", duration: 0.2)],
+            dependencyResolution: [NamedDuration(name: "https://deploy:s3cr3t@repo.internal/maven", duration: 0.1)],
+            artifactTransforms: [NamedDuration(name: "C:\\Users\\alice\\secret-checkout", duration: 0.1)],
+            projectTotals: [NamedDuration(name: ":app", duration: 1.0)],
+            tasks: [
+                ProfileTask(
+                    path: ":app:compileKotlin",
+                    duration: 1.0,
+                    result: .executed,
+                    reasons: ["changed /Users/alice/dev/secret-checkout/Main.kt"],
+                    changedInputs: ["ghp_SecretToken1234567890"],
+                    cacheEligibilityReason: "Authorization: Bearer tok_secret999"
+                ),
+            ],
+            declaredOutcome: .succeeded,
+            generator: "collector /home/bob/work/private-app",
+            trace: unsafeTrace,
+            testExecutions: [
+                TestAttemptRecord(
+                    taskPath: ":app:test",
+                    suiteName: "com.example.OrderTest",
+                    className: "com.example.OrderTest",
+                    testName: "reads /Users/alice/dev/secret-checkout/order.json",
+                    attempt: 1,
+                    outcome: .passed,
+                    duration: 0.1
+                ),
+            ],
+            dependencyGraphs: [
+                ResolvedConfigurationGraph(
+                    configurationPath: ":app:runtimeClasspath",
+                    edges: [
+                        DependencyEdge(
+                            from: ":app",
+                            requested: "org.junit:junit:4.13.2",
+                            selected: "org.junit:junit:4.13.2",
+                            selectionReasons: ["from /Users/alice/dev/secret-checkout"]
+                        ),
+                    ]
+                ),
+            ]
+        )
+
+        let bundle = PortableScanBundle(
+            kind: .singleRun,
+            runs: [
+                makeRun(
+                    requestedTasks: [":app:compileKotlin"],
+                    flags: ["api_key=supersecret123"],
+                    report: report,
+                    tags: ["nightly", "path=/Users/alice/dev/secret-checkout"],
+                    trigger: "ghp_SecretToken1234567890"
+                ),
+            ]
+        )
+
+        let workspace = try importer.importData(encode(bundle))
+        let sanitizedJSON = String(decoding: try PortableScanExporter.makeEncoder().encode(workspace.bundle), as: UTF8.self)
+        for secret in [
+            "/Users/alice",
+            "/home/bob",
+            "secret-checkout",
+            "private-app",
+            "file://",
+            "C:\\Users",
+            "ghp_SecretToken1234567890",
+            "deploy:s3cr3t",
+            "repo.internal",
+            "supersecret123",
+            "tok_secret999",
+        ] {
+            #expect(!sanitizedJSON.contains(secret), "Imported workspace leaked \(secret)")
+        }
+
+        let detail = workspace.details[0]
+        #expect(detail.record.context.directory == "")
+        #expect(detail.report?.sourcePath == "")
+        #expect(detail.report?.tasks.first?.path == ":app:compileKotlin")
+        #expect(detail.report?.testExecutions?.first?.className == "com.example.OrderTest")
+        #expect(detail.report?.trace?.properties == ["envName"])
+        #expect(detail.report?.trace?.scripts.map(\.file) == ["app/build.gradle.kts"])
+        #expect(detail.report?.trace?.scripts.first?.markers.map(\.name) == ["envName"])
+        #expect(detail.report?.dependencyGraphs?.first?.edges.first?.requested == "org.junit:junit:4.13.2")
+        #expect(workspace.bundle.runs[0].tags.contains("nightly"))
+    }
+
+    @Test("Rejects control characters inside nested profile, trace, and dependency graph fields")
+    func rejectsControlCharactersInNestedFields() throws {
+        let controlProfileReport = ProfileReport(
+            sourcePath: "",
+            startedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            requestedTasks: [":app:test"],
+            summary: makeSummary(),
+            configuration: [NamedDuration(name: "bad\u{0000}label", duration: 0.1)],
+            dependencyResolution: [],
+            artifactTransforms: [],
+            projectTotals: [],
+            tasks: []
+        )
+        do {
+            _ = try importer.importData(encode(PortableScanBundle(kind: .singleRun, runs: [makeRun(report: controlProfileReport)])))
+            Issue.record("Expected unsafeContent for control character in profile entry")
+        } catch let error as ImportedScanError {
+            guard case .unsafeContent = error else {
+                Issue.record("Expected unsafeContent, got \(error)")
+                return
+            }
+        }
+
+        let controlEdgeReport = makeReport(graphs: [
+            ResolvedConfigurationGraph(
+                configurationPath: ":app:runtimeClasspath",
+                edges: [
+                    DependencyEdge(
+                        from: ":app",
+                        requested: "org.junit:junit:4.13.2",
+                        selected: "org.junit:junit:4.13.2",
+                        selectionReasons: ["reason\u{0007}bad"]
+                    ),
+                ]
+            ),
+        ])
+        do {
+            _ = try importer.importData(encode(PortableScanBundle(kind: .singleRun, runs: [makeRun(report: controlEdgeReport)])))
+            Issue.record("Expected unsafeContent for control character in dependency edge")
+        } catch let error as ImportedScanError {
+            guard case .unsafeContent = error else {
+                Issue.record("Expected unsafeContent, got \(error)")
+                return
+            }
+        }
+    }
 }

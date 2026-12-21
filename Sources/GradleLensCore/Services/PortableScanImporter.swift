@@ -41,8 +41,9 @@ public struct ImportedScanWorkspace: Identifiable, Hashable, Sendable {
     public var isExcludedFromLocalBaselines: Bool { true }
 
     public init(bundle: PortableScanBundle) {
-        let isolatedID = Self.isolatedProjectPrefix + bundle.bundleID.uuidString.lowercased()
-        let converted = bundle.runs.map { run -> BuildDetail in
+        let sanitizedBundle = PortableScanExporter.sanitizeBundleForImport(bundle)
+        let isolatedID = Self.isolatedProjectPrefix + sanitizedBundle.bundleID.uuidString.lowercased()
+        let converted = sanitizedBundle.runs.map { run -> BuildDetail in
             var context = run.context
             context.directory = ""
             if !context.flags.contains(Self.importedFlag) {
@@ -60,7 +61,7 @@ public struct ImportedScanWorkspace: Identifiable, Hashable, Sendable {
                 scanPath: nil,
                 gitBranch: run.gitBranch,
                 gitCommit: run.gitCommit,
-                importedAt: bundle.exportedAt,
+                importedAt: sanitizedBundle.exportedAt,
                 context: context
             )
             let sanitizedReport = run.report.map { report in
@@ -84,13 +85,13 @@ public struct ImportedScanWorkspace: Identifiable, Hashable, Sendable {
             return BuildDetail(record: record, report: sanitizedReport, scan: nil)
         }
 
-        self.id = bundle.bundleID
-        self.bundle = bundle
+        self.id = sanitizedBundle.bundleID
+        self.bundle = sanitizedBundle
         self.isImportedSharedScan = true
         self.isolatedProjectID = isolatedID
         self.details = converted
         self.isolationNotice = Self.isolationBannerNotice
-        if bundle.kind == .comparison, converted.count == 2 {
+        if sanitizedBundle.kind == .comparison, converted.count == 2 {
             self.comparison = BuildComparator().compare(baseline: converted[0], candidate: converted[1])
         } else {
             self.comparison = nil
@@ -372,6 +373,21 @@ public struct PortableScanImporter: Sendable {
         try validateDuration(report.summary.configuringProjects, label: "configuring projects duration")
         try validateDuration(report.summary.artifactTransforms, label: "artifact transforms duration")
         try validateDuration(report.summary.taskExecution, label: "task execution duration")
+        if let available = report.summary.available {
+            for label in available where Self.containsControlCharacters(label) {
+                throw ImportedScanError.unsafeContent("Profile summary phase contains control characters.")
+            }
+        }
+        try validateShortString(report.generator, label: "report generator")
+        for task in report.requestedTasks {
+            try validateTaskString(task, label: "report requested task")
+        }
+        for entry in report.configuration + report.dependencyResolution + report.artifactTransforms + report.projectTotals {
+            try validateDuration(entry.duration, label: "profile entry duration")
+            guard !Self.containsControlCharacters(entry.name) else {
+                throw ImportedScanError.unsafeContent("Profile entry label contains control characters.")
+            }
+        }
 
         guard report.tasks.count <= Self.maxTasksPerRun else {
             throw ImportedScanError.invalidRunData(
@@ -387,12 +403,37 @@ public struct PortableScanImporter: Sendable {
             else {
                 throw ImportedScanError.invalidRunData("Task path must be non-empty and free of control characters.")
             }
+            guard !Self.containsControlCharacters(task.rawResult),
+                  task.reasons.allSatisfy({ !Self.containsControlCharacters($0) }),
+                  (task.changedInputs ?? []).allSatisfy({ !Self.containsControlCharacters($0) }),
+                  task.cacheEligibilityReason.map({ !Self.containsControlCharacters($0) }) ?? true
+            else {
+                throw ImportedScanError.unsafeContent("Task metadata contains control characters.")
+            }
             guard seenTaskPaths.insert(task.path).inserted else {
                 throw ImportedScanError.invalidRunData("Report contains duplicate task path \(task.path).")
             }
             try validateDuration(task.duration, label: "task duration")
             if let offset = task.startOffset {
                 try validateDuration(offset, label: "task start offset")
+            }
+        }
+
+        if let trace = report.trace {
+            for property in trace.properties where Self.containsControlCharacters(property) {
+                throw ImportedScanError.unsafeContent("Trace property contains control characters.")
+            }
+            for script in trace.scripts {
+                guard !Self.containsControlCharacters(script.file) else {
+                    throw ImportedScanError.unsafeContent("Trace script path contains control characters.")
+                }
+                for marker in script.markers {
+                    guard !Self.containsControlCharacters(marker.kind),
+                          !Self.containsControlCharacters(marker.name)
+                    else {
+                        throw ImportedScanError.unsafeContent("Trace marker contains control characters.")
+                    }
+                }
             }
         }
 
@@ -432,6 +473,15 @@ public struct PortableScanImporter: Sendable {
                 }
                 if let duration = graph.duration {
                     try validateDuration(duration, label: "dependency resolution duration")
+                }
+                for edge in graph.edges {
+                    guard !Self.containsControlCharacters(edge.from),
+                          !Self.containsControlCharacters(edge.requested),
+                          edge.selected.map({ !Self.containsControlCharacters($0) }) ?? true,
+                          edge.selectionReasons.allSatisfy({ !Self.containsControlCharacters($0) })
+                    else {
+                        throw ImportedScanError.unsafeContent("Dependency edge contains control characters.")
+                    }
                 }
             }
         }

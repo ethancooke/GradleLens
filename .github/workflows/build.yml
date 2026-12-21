@@ -65,16 +65,24 @@ jobs:
           echo "arm64-only: OK"
 
   capture:
-    name: Real Gradle ${{ matrix.gradle }} on JDK 21
+    name: Real Gradle ${{ matrix.gradle }} on JDK 21 (compat JDK 17)
     runs-on: macos-26
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         gradle: ['9.7.0', '9.7.1', '9.8.2']
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v5
+      - name: Set up JDK 17
+        id: java17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up JDK 21
+        id: java21
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -82,6 +90,8 @@ jobs:
         with:
           gradle-version: ${{ matrix.gradle }}
           cache-disabled: true
+      - name: Check rebuilt collector JAR class parity
+        run: bash Scripts/Probes/packaging-lab/check-jar-parity.sh
       - name: Capture, clean and replay in an isolated project
         run: Scripts/test-capture.sh
       - name: Compare automatic capture with excluded and uninstrumented builds
@@ -98,3 +108,54 @@ jobs:
           curl --fail --silent --show-error --retry 3 -O https://repo.maven.apache.org/maven2/org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar
       - name: Verify test events against JUnit reports and controls
         run: GRADLELENS_TEST_LIBS="$RUNNER_TEMP/test-libs" Scripts/test-capture.sh --tests
+      - name: Check helper compatibility across JDK 17 and JDK 21
+        env:
+          JAVA17_HOME: ${{ steps.java17.outputs.path }}
+          JAVA21_HOME: ${{ steps.java21.outputs.path }}
+        run: bash Scripts/Probes/helper-compatibility-lab/run-probe.sh
+      - name: Run live bundled dependency graph capture lab
+        run: bash Scripts/Probes/dependency-capture-lab/run-probe.sh
+      - name: Run live bundled test capture lab
+        env:
+          GRADLELENS_TEST_LIBS: ${{ runner.temp }}/test-libs
+        run: bash Scripts/Probes/test-capture-lab/run-probe.sh
+      - name: Reject skipped, unmatched and unrelated Swift lab results
+        run: |
+          set -euo pipefail
+          python3 Scripts/Probes/check-swift-lab.py --self-test
+          LOG="$RUNNER_TEMP/skipped-lab-control.log"
+          env -u GRADLELENS_LAB swift test --filter BuildLabDiagnosisTests/serialRegression >"$LOG" 2>&1
+          cat "$LOG"
+          grep -q 'skipped' "$LOG"
+          if python3 Scripts/Probes/check-swift-lab.py "$LOG" "serialRegression()"; then
+            echo "::error::A disabled test satisfied the required lab check."
+            exit 1
+          fi
+      - name: Prove omitting required lab input fails strict Swift check
+        run: |
+          set -euo pipefail
+          LOG="$RUNNER_TEMP/missing-lab-control.log"
+          set +e
+          GRADLELENS_REQUIRE_LAB=1 env -u GRADLELENS_TEST_CAPTURE_LAB \
+            swift test --filter TestCaptureTests/realGradleTestCaptureLab >"$LOG" 2>&1
+          EXIT_CODE=$?
+          set -e
+          cat "$LOG"
+          if [[ "$EXIT_CODE" -eq 0 ]]; then
+            echo "::error::Expected strict lab check to fail when GRADLELENS_TEST_CAPTURE_LAB is unset, but swift test exited 0."
+            exit 1
+          fi
+          python3 - "$LOG" <<'PY'
+          import pathlib, re, sys
+          clean = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", pathlib.Path(sys.argv[1]).read_text(errors="replace"))
+          if "GRADLELENS_TEST_CAPTURE_LAB" not in clean:
+              print("::error::Strict lab negative control failed without reporting missing GRADLELENS_TEST_CAPTURE_LAB.", file=sys.stderr)
+              sys.exit(1)
+          if re.search(r"Test run with 0 tests\b", clean):
+              print("::error::Strict lab negative control matched 0 tests.", file=sys.stderr)
+              sys.exit(1)
+          if not re.search(r"Test run with [1-9]\d* tests?\b[^\n]*\bfailed\b", clean):
+              print("::error::Strict lab negative control did not report a failing Swift Testing run.", file=sys.stderr)
+              sys.exit(1)
+          print("Verified strict lab check fails as expected when GRADLELENS_TEST_CAPTURE_LAB is unset.")
+          PY

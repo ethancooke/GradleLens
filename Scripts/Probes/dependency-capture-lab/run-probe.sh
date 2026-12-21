@@ -16,6 +16,18 @@ if [[ -z "$GRADLE_BIN" || ! -x "$GRADLE_BIN" ]]; then
   exit 2
 fi
 JAR_BIN="${JAVA_HOME:+$JAVA_HOME/bin/}jar"
+if ! command -v "$JAR_BIN" >/dev/null 2>&1; then
+  echo "error: jar not found at $JAR_BIN (set JAVA_HOME)." >&2
+  exit 2
+fi
+if [[ ! -d "$ROOT/Examples/DependencyLab" ]]; then
+  echo "error: missing fixture directory $ROOT/Examples/DependencyLab" >&2
+  exit 2
+fi
+if [[ ! -f "$ROOT/Sources/GradleLensCore/Resources/gradlelens.init.gradle" || ! -f "$ROOT/Sources/GradleLensCore/Resources/gradlelens-collector.jar" ]]; then
+  echo "error: missing bundled gradlelens.init.gradle or gradlelens-collector.jar" >&2
+  exit 2
+fi
 
 mkdir -p "$ROOT/.build"
 LAB="$(mktemp -d "$ROOT/.build/lab.dep-capture.XXXXXX")"
@@ -95,7 +107,7 @@ files = sorted(dest.glob("scan-*.json"))
 assert len(files) == 1, f"{name}: expected 1 report, got {len(files)}"
 data = json.loads(files[0].read_text())
 assert data["schemaVersion"] == 2
-assert data["collectorVersion"] == "0.5.0"
+assert data["collectorVersion"] == "0.5.2"
 cc_line = next((l for l in log_path.read_text().splitlines() if "Configuration cache entry" in l or "Reusing configuration cache" in l), "")
 graphs = data.get("dependencyGraphs")
 enabled = data.get("dependencyCaptureEnabled")
@@ -115,4 +127,27 @@ run_case reuse    0 on  --configuration-cache    collect
 run_case changed  0 on  --configuration-cache    collect -PcatalogVersion=2.0
 run_case missing  1 on  --no-configuration-cache :catalog:broken
 
-GRADLELENS_DEP_CAPTURE_LAB="$LAB" swift test --filter DependencyCaptureTests
+for scenario in disabled empty both reuse changed missing; do
+  scenario_runs="$LAB/scenarios/$scenario/.gradle/gradlelens/runs"
+  if [[ ! -d "$scenario_runs" ]]; then
+    echo "error: missing scenario runs directory: $scenario_runs" >&2
+    exit 1
+  fi
+  report_count="$(find "$scenario_runs" -maxdepth 1 -name 'scan-*.json' -type f | wc -l | tr -d ' ')"
+  if [[ "$report_count" -ne 1 ]]; then
+    echo "error: scenario $scenario expected 1 scan-*.json report, found $report_count" >&2
+    exit 1
+  fi
+done
+
+SWIFT_LOG="$LAB/swift-test.log"
+set +e
+GRADLELENS_REQUIRE_LAB=1 GRADLELENS_DEP_CAPTURE_LAB="$LAB" \
+  swift test --filter DependencyCaptureTests/realGradleDependencyCaptureLab 2>&1 | tee "$SWIFT_LOG"
+SWIFT_EXIT=${PIPESTATUS[0]}
+set -e
+if [[ "$SWIFT_EXIT" -ne 0 ]]; then
+  echo "error: swift test failed with exit code $SWIFT_EXIT" >&2
+  exit "$SWIFT_EXIT"
+fi
+python3 "$ROOT/Scripts/Probes/check-swift-lab.py" "$SWIFT_LOG" "Real Gradle DependencyLab capture verifies all 6 scenarios through BuildIndexer and BuildHistoryStore"

@@ -251,13 +251,21 @@ public enum FailureClassifier: Sendable {
         var signatures: [FailureSignature] = []
         var testTasksWithRecords: Set<String> = []
 
-        // 4. Test failure (live test executions whose final attempt failed)
+        let executions = detail.report?.testExecutions ?? []
+        let suitesByLegacyKey = Dictionary(grouping: executions, by: \.legacyCaseKey)
+            .mapValues { Set($0.map(\.suiteName)) }
+
+        // 4. Test failure (live test executions whose final outcome failed, including ambiguous repeats)
         let failingTests = finalFailingTests(in: detail.report?.testExecutions)
         let attachTestLocation = failingTests.count == 1 && failedTasks.count <= 1
         for test in failingTests {
             testTasksWithRecords.insert(test.taskPath)
             let shortClass = shortClassName(test.className)
-            let testLabel = shortClass.isEmpty ? test.testName : "\(shortClass).\(test.testName)"
+            let methodLabel = shortClass.isEmpty ? test.testName : "\(shortClass).\(test.testName)"
+            let hasMultipleSuites = (suitesByLegacyKey[test.legacyCaseKey]?.count ?? 0) > 1
+            let testLabel = hasMultipleSuites && !test.suiteName.isEmpty
+                ? "\(test.suiteName) · \(methodLabel)"
+                : methodLabel
             signatures.append(
                 makeSignature(
                     category: .testFailure,
@@ -523,17 +531,9 @@ public enum FailureClassifier: Sendable {
 
     private static func finalFailingTests(in executions: [TestAttemptRecord]?) -> [TestAttemptRecord] {
         guard let executions, !executions.isEmpty else { return [] }
-        let grouped = Dictionary(grouping: executions, by: \.caseKey)
-        return grouped.compactMap { _, attempts -> TestAttemptRecord? in
-            let final = attempts.max { lhs, rhs in
-                if lhs.attempt != rhs.attempt {
-                    return lhs.attempt < rhs.attempt
-                }
-                if lhs.outcome == rhs.outcome { return false }
-                return rhs.outcome == .failed
-            }
-            guard let final, final.outcome == .failed else { return nil }
-            return final
+        return TestCaseSummary.summarize(executions).compactMap { summary in
+            guard summary.finalOutcome == .failed else { return nil }
+            return summary.attempts.last(where: { $0.outcome == .failed }) ?? summary.attempts.last
         }
         .sorted { $0.caseKey < $1.caseKey }
     }

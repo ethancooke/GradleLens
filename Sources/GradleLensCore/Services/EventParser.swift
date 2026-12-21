@@ -257,6 +257,8 @@ struct EventParser {
             let suiteName = (row.suite?.isEmpty == false ? row.suite : nil) ?? className
             let duration = Double(row.endMs - row.startMs) / 1000
             let startOffset: TimeInterval? = row.startMs > 0 ? Double(row.startMs - start) / 1000 : nil
+            // The 0.5.1 retryConfirmed flag only reflected task configuration.
+            let retryEvidence: TestRetryEvidence = row.attempt > 1 ? .ambiguous : .none
             return TestAttemptRecord(
                 taskPath: row.task,
                 suiteName: suiteName,
@@ -266,7 +268,8 @@ struct EventParser {
                 outcome: outcome,
                 duration: duration,
                 startOffset: startOffset,
-                failureCount: row.failures
+                failureCount: row.failures,
+                retryEvidence: retryEvidence
             )
         }
         let testsCoverage: EvidenceState

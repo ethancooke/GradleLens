@@ -239,8 +239,18 @@ struct DependencyCaptureTests {
 
     @Test("Real Gradle DependencyLab capture verifies all 6 scenarios through BuildIndexer and BuildHistoryStore")
     func realGradleDependencyCaptureLab() async throws {
-        guard let labPath = ProcessInfo.processInfo.environment["GRADLELENS_DEP_CAPTURE_LAB"],
-              !labPath.isEmpty else {
+        let env = ProcessInfo.processInfo.environment
+        let requireLab = env["GRADLELENS_REQUIRE_LAB"] == "1"
+        let labPath = env["GRADLELENS_DEP_CAPTURE_LAB"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !labPath.isEmpty else {
+            if requireLab {
+                Issue.record("GRADLELENS_REQUIRE_LAB=1 requires GRADLELENS_DEP_CAPTURE_LAB to be set to an existing directory.")
+            }
+            return
+        }
+        var labIsDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: labPath, isDirectory: &labIsDir), labIsDir.boolValue else {
+            Issue.record("GRADLELENS_DEP_CAPTURE_LAB does not point to an existing directory: \(labPath)")
             return
         }
         let lab = URL(fileURLWithPath: labPath, isDirectory: true)
@@ -249,6 +259,11 @@ struct DependencyCaptureTests {
 
         for name in scenarios {
             let scenarioRoot = lab.appendingPathComponent("scenarios/\(name)", isDirectory: true)
+            var scenarioIsDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: scenarioRoot.path, isDirectory: &scenarioIsDir), scenarioIsDir.boolValue else {
+                Issue.record("Missing scenario directory: \(name)")
+                continue
+            }
             let store = try BuildHistoryStore.inMemory()
             let project = GradleProject(rootPath: scenarioRoot.path, name: "DependencyLab-\(name)", lastOpenedAt: .now, source: .manual)
             try await store.upsertProject(project)

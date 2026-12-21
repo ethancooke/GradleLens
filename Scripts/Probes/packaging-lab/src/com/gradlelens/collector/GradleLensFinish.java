@@ -18,6 +18,10 @@ public abstract class GradleLensFinish implements FlowAction<GradleLensFinish.Pa
 
     @Override
     public void execute(Params parameters) {
-        parameters.getReceiver().get().accept(parameters.getResult().get());
+        try {
+            parameters.getReceiver().get().accept(parameters.getResult().get());
+        } catch (Exception | LinkageError ignored) {
+            // A reporting error must preserve the original build result.
+        }
     }
 }

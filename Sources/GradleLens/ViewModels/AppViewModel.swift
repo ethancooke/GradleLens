@@ -28,6 +28,7 @@ final class AppViewModel {
     var searchText = ""
     var outcomeFilter: BuildOutcome?
     var taskSearch = ""
+    var taskResultFilter: TaskResult?
     var isLoading = false
     var isIndexing = false
     var statusMessage: String?
@@ -234,6 +235,7 @@ final class AppViewModel {
         projectStructure = nil
         projectMissingFromDisk = false
         taskSearch = ""
+        taskResultFilter = nil
         searchText = ""
         outcomeFilter = nil
         importIssues = []
@@ -260,11 +262,19 @@ final class AppViewModel {
     func selectBuild(_ id: UUID?) async {
         let token = UUID()
         detailGeneration = token
+        let changingBuild = id != selectedBuildID
         selectedBuildID = id
-        selectedDetail = nil
-        recentChange = nil
-        taskSearch = ""
-        guard let id, let record = builds.first(where: { $0.id == id }) else { return }
+        if changingBuild {
+            selectedDetail = nil
+            recentChange = nil
+            taskSearch = ""
+            taskResultFilter = nil
+        }
+        guard let id, let record = builds.first(where: { $0.id == id }) else {
+            selectedDetail = nil
+            recentChange = nil
+            return
+        }
         if selectedCommandKey != record.commandKey { selectCommand(record.commandKey) }
         selectedCommandKey = record.commandKey
         do {
@@ -275,6 +285,8 @@ final class AppViewModel {
                 let baseline = try await requireStore().detail(for: previous)
                 let change = await indexer.compare(baseline, detail)
                 if token == detailGeneration { recentChange = change }
+            } else {
+                recentChange = nil
             }
         } catch {
             if token == detailGeneration { errorMessage = error.localizedDescription }
@@ -311,7 +323,9 @@ final class AppViewModel {
             } else if selectedBuild == nil {
                 await selectBuild(filteredBuilds.first?.id)
             }
-            if comparison != nil && comparisonGeneration == compareToken { await refreshComparison() }
+            if (comparison != nil || (compareBaselineID != nil && compareCandidateID != nil)) && comparisonGeneration == compareToken {
+                await refreshComparison()
+            }
             if inspectorVisible { await refreshWorkspace() }
         } catch {
             if selection == selectionGeneration { errorMessage = error.localizedDescription }
@@ -424,7 +438,9 @@ final class AppViewModel {
 
     func compareTypical(_ insights: BuildInsights) async {
         guard let baseline = insights.representative, insights.run.projectID == selectedProjectID else { return }
-        await inspectRun(insights.run.id)
+        if section != .runs || selectedBuildID != insights.run.id {
+            await inspectRun(insights.run.id)
+        }
         guard selectedBuildID == insights.run.id, section == .runs else { return }
         compareBaselineID = baseline.id
         compareCandidateID = insights.run.id

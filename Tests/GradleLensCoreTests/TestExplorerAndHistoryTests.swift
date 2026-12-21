@@ -82,7 +82,8 @@ struct TestExplorerAndHistoryTests {
                 testName: "retriesOnce",
                 attempt: 2,
                 outcome: .passed,
-                duration: 0.15
+                duration: 0.15,
+                retryEvidence: .confirmed
             )
         ]
 
@@ -120,7 +121,8 @@ struct TestExplorerAndHistoryTests {
                 testName: "retriesOnce",
                 attempt: 2,
                 outcome: .passed,
-                duration: 0.20
+                duration: 0.20,
+                retryEvidence: .confirmed
             )
         ])
         let initialPassing = TestExplorerState.initialFilter(for: passingState.cases)
@@ -130,8 +132,8 @@ struct TestExplorerAndHistoryTests {
     }
 
     @Test func filtersSortAndKeepsDuplicateMethodNamesDistinctAcrossModules() throws {
-        let catalogKey = ":catalog:test#OrderTest#verifiesOrder"
-        let checkoutKey = ":checkout:test#OrderTest#verifiesOrder"
+        let catalogKey = ":catalog:test#CatalogSuite#OrderTest#verifiesOrder"
+        let checkoutKey = ":checkout:test#CheckoutSuite#OrderTest#verifiesOrder"
 
         let run1 = makeDetail(
             offsetSeconds: 0,
@@ -179,7 +181,8 @@ struct TestExplorerAndHistoryTests {
                     testName: "roundsUp",
                     attempt: 2,
                     outcome: .passed,
-                    duration: 0.20
+                    duration: 0.20,
+                    retryEvidence: .confirmed
                 )
             ]
         )
@@ -242,10 +245,10 @@ struct TestExplorerAndHistoryTests {
 
         let nameSorted = state.filteredCases(using: TestExplorerFilter(sortOrder: .nameAscending))
         #expect(nameSorted.map(\.id) == [
-            ":checkout:test#CartTest#skipsEmpty",
+            ":checkout:test#CheckoutSuite#CartTest#skipsEmpty",
             catalogKey,
             checkoutKey,
-            ":catalog:test#PriceTest#roundsUp"
+            ":catalog:test#CatalogSuite#PriceTest#roundsUp"
         ])
 
         let histories = TestHistoryAnalyzer.analyze(details: [run1, run2])
@@ -292,7 +295,7 @@ struct TestExplorerAndHistoryTests {
             )
         }
 
-        let key = ":core:test#SyncTest#syncsBatch"
+        let key = ":core:test#CoreSuite#SyncTest#syncsBatch"
         let history = try #require(TestHistoryAnalyzer.history(for: key, in: details))
         let expectedPercentiles = try #require(TrendPercentiles(durations))
 
@@ -331,7 +334,8 @@ struct TestExplorerAndHistoryTests {
                     testName: "caseA",
                     attempt: 2,
                     outcome: .passed,
-                    duration: 0.2
+                    duration: 0.2,
+                    retryEvidence: .confirmed
                 )
             ]
         )
@@ -389,7 +393,8 @@ struct TestExplorerAndHistoryTests {
                     testName: "caseC",
                     attempt: 2,
                     outcome: .passed,
-                    duration: 0.15
+                    duration: 0.15,
+                    retryEvidence: .confirmed
                 )
             ]
         )
@@ -426,7 +431,7 @@ struct TestExplorerAndHistoryTests {
         )
 
         let historyA = try #require(
-            TestHistoryAnalyzer.history(for: ":app:test#RetryCases#caseA", in: [caseARun])
+            TestHistoryAnalyzer.history(for: ":app:test#AppSuite#RetryCases#caseA", in: [caseARun])
         )
         #expect(historyA.instability == .withinRunRetry)
         #expect(historyA.withinRunRetryCount == 1)
@@ -435,7 +440,7 @@ struct TestExplorerAndHistoryTests {
         #expect(historyA.attemptLinks.map(\.attempt) == [2, 1])
 
         let historyAWithClean = try #require(
-            TestHistoryAnalyzer.history(for: ":app:test#RetryCases#caseA", in: [caseARun, caseACleanRun])
+            TestHistoryAnalyzer.history(for: ":app:test#AppSuite#RetryCases#caseA", in: [caseARun, caseACleanRun])
         )
         #expect(historyAWithClean.instability == .withinRunRetry)
         #expect(historyAWithClean.withinRunRetryCount == 1)
@@ -443,7 +448,7 @@ struct TestExplorerAndHistoryTests {
         #expect(historyAWithClean.failedRunCount == 0)
 
         let historyB = try #require(
-            TestHistoryAnalyzer.history(for: ":app:test#RetryCases#caseB", in: [caseBRun1, caseBRun2])
+            TestHistoryAnalyzer.history(for: ":app:test#AppSuite#RetryCases#caseB", in: [caseBRun1, caseBRun2])
         )
         #expect(historyB.instability == .inconsistentAcrossRuns)
         #expect(historyB.withinRunRetryCount == 0)
@@ -451,7 +456,7 @@ struct TestExplorerAndHistoryTests {
         #expect(historyB.passedCleanCount == 1)
 
         let historyC = try #require(
-            TestHistoryAnalyzer.history(for: ":app:test#RetryCases#caseC", in: [caseCRun1, caseCRun2])
+            TestHistoryAnalyzer.history(for: ":app:test#AppSuite#RetryCases#caseC", in: [caseCRun1, caseCRun2])
         )
         #expect(historyC.instability == .bothWithinRunRetryAndAcrossRuns)
         #expect(historyC.withinRunRetryCount == 1)
@@ -513,12 +518,129 @@ struct TestExplorerAndHistoryTests {
             ]
         )
         let skippedHistory = try #require(
-            TestHistoryAnalyzer.history(for: ":core:test#CacheTest#deferredCase", in: [onlySkipped, restoredRun])
+            TestHistoryAnalyzer.history(for: ":core:test#CoreSuite#CacheTest#deferredCase", in: [onlySkipped, restoredRun])
         )
         #expect(skippedHistory.runCount == 1)
         #expect(skippedHistory.skippedRunCount == 1)
         #expect(skippedHistory.instability == .skippedOnly)
 
         #expect(TestHistoryAnalyzer.analyze(details: [restoredRun, upToDateRun, recordWithoutReport]).isEmpty)
+    }
+
+    @Test func preservesDistinctSuitesAmbiguousRepeatsAndExcludesCachedOrUpToDateTasks() throws {
+        let shop = TestAttemptRecord(
+            taskPath: ":distinctSuitesTest",
+            suiteName: "shop",
+            className: "lab.SharedOrderCase",
+            testName: "verifiesCheckout",
+            attempt: 1,
+            outcome: .failed,
+            duration: 0.2,
+            failureCount: 1
+        )
+        let orders = TestAttemptRecord(
+            taskPath: ":distinctSuitesTest",
+            suiteName: "orders",
+            className: "lab.SharedOrderCase",
+            testName: "verifiesCheckout",
+            attempt: 1,
+            outcome: .passed,
+            duration: 0.1
+        )
+        let ambiguousFail = TestAttemptRecord(
+            taskPath: ":separateTest",
+            suiteName: "lab.RetryTest",
+            className: "lab.RetryTest",
+            testName: "verifiesOrder",
+            attempt: 1,
+            outcome: .failed,
+            duration: 0.2,
+            failureCount: 1,
+            retryEvidence: .none
+        )
+        let ambiguousPass = TestAttemptRecord(
+            taskPath: ":separateTest",
+            suiteName: "lab.RetryTest",
+            className: "lab.RetryTest",
+            testName: "verifiesOrder",
+            attempt: 2,
+            outcome: .passed,
+            duration: 0.15,
+            retryEvidence: .ambiguous
+        )
+
+        let state = TestExplorerState(
+            attempts: [shop, orders, ambiguousFail, ambiguousPass],
+            coverageState: .partial
+        )
+        #expect(state.cases.count == 3)
+        #expect(state.failedCount == 2)
+        #expect(state.passedOnRetryCount == 0)
+        #expect(state.ambiguousRepeatCount == 1)
+        #expect(state.passedCount == 1)
+        #expect(state.hasIncompleteCoverage == true)
+
+        let shopSummary = try #require(state.cases.first { $0.suiteName == "shop" })
+        let ordersSummary = try #require(state.cases.first { $0.suiteName == "orders" })
+        let ambiguousSummary = try #require(state.cases.first { $0.taskPath == ":separateTest" })
+        #expect(shopSummary.finalOutcome == .failed && !shopSummary.hasAmbiguousRepeat)
+        #expect(ordersSummary.finalOutcome == .passed && !ordersSummary.hasAmbiguousRepeat)
+        #expect(ambiguousSummary.finalOutcome == .failed)
+        #expect(ambiguousSummary.passedOnRetry == false)
+        #expect(ambiguousSummary.hasAmbiguousRepeat == true)
+
+        let run = makeDetail(
+            offsetSeconds: 0,
+            outcome: .failed,
+            testExecutions: [shop, orders, ambiguousFail, ambiguousPass]
+        )
+        let histories = TestHistoryAnalyzer.analyze(details: [run])
+        #expect(histories.count == 3)
+        #expect(histories.first { $0.caseKey == shop.caseKey }?.failedRunCount == 1)
+        #expect(histories.first { $0.caseKey == orders.caseKey }?.passedCleanCount == 1)
+        let ambiguousHistory = try #require(histories.first { $0.caseKey == ambiguousFail.caseKey })
+        #expect(ambiguousHistory.failedRunCount == 1)
+        #expect(ambiguousHistory.withinRunRetryCount == 0)
+        #expect(ambiguousHistory.instability == .consistentFail)
+
+        // Failure grouping preserves ambiguous repeat failure and disambiguates suite names.
+        let sigs = FailureClassifier.classify(detail: run)
+        #expect(sigs.count == 2)
+        #expect(sigs.contains { $0.testCaseKey == shop.caseKey && $0.title.contains("shop") })
+        #expect(sigs.contains { $0.testCaseKey == ambiguousFail.caseKey })
+
+        // History excludes executions attached to tasks reported as fromCache or upToDate.
+        for nonExecuted in [TaskResult.fromCache, TaskResult.upToDate] {
+            let record = BuildRecord(
+                projectID: "sample",
+                startedAt: baseDate.addingTimeInterval(300),
+                duration: 1,
+                outcome: .succeeded,
+                requestedTasks: [":distinctSuitesTest"]
+            )
+            let report = ProfileReport(
+                sourcePath: "scan.json",
+                startedAt: record.startedAt,
+                requestedTasks: [":distinctSuitesTest"],
+                summary: ProfileSummary(
+                    totalBuildTime: 1,
+                    startup: 0,
+                    settingsAndBuildSrc: 0,
+                    loadingProjects: 0,
+                    configuringProjects: 0,
+                    artifactTransforms: 0,
+                    taskExecution: 1
+                ),
+                configuration: [],
+                dependencyResolution: [],
+                artifactTransforms: [],
+                projectTotals: [],
+                tasks: [ProfileTask(path: ":distinctSuitesTest", duration: 1, result: nonExecuted)],
+                declaredOutcome: .succeeded,
+                testExecutions: [orders]
+            )
+            let excludedDetail = BuildDetail(record: record, report: report)
+            #expect(TestHistoryAnalyzer.analyze(details: [excludedDetail]).isEmpty)
+        }
     }
 }

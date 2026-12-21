@@ -13,6 +13,29 @@ dependencies {
     }
 }
 
+tasks.register('distinctSuitesTest', Test) {
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    include '**/DistinctSuitesTest.class'
+}
+
+class RetryTaskExtensionStub {
+    final org.gradle.api.provider.Property<Integer> maxRetries
+
+    @javax.inject.Inject
+    RetryTaskExtensionStub(org.gradle.api.model.ObjectFactory objects) {
+        this.maxRetries = objects.property(Integer).convention(0)
+    }
+}
+
+tasks.register('independentTest', Test) {
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    include '**/IndependentTest.class'
+    def retry = extensions.create('retry', RetryTaskExtensionStub)
+    retry.maxRetries.set(1)
+}
+
 tasks.named('test') {
     include '**/PassingTest.class'
 }

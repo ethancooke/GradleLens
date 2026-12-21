@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline real-Gradle probe for live test capture (roadmap 4.1).
 # Runs Examples/TestLab using the shipped Groovy bootstrap + compiled collector JAR
-# (never the lab-only tests.init.gradle.kts) and validates all 5 scenarios through Swift.
+# (never the lab-only tests.init.gradle.kts) and validates all 7 scenarios through Swift.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -13,6 +13,19 @@ if [[ -z "${JAVA_HOME:-}" && -x "/Applications/Android Studio.app/Contents/jbr/C
 fi
 if [[ -z "$GRADLE_BIN" || ! -x "$GRADLE_BIN" ]]; then
   echo "error: Gradle not found. Set GRADLE_BIN to an installed Gradle distribution." >&2
+  exit 2
+fi
+
+if [[ ! -d "$ROOT/Examples/TestLab/src" ]]; then
+  echo "error: missing fixture directory $ROOT/Examples/TestLab/src" >&2
+  exit 2
+fi
+if [[ ! -f "$ROOT/Sources/GradleLensCore/Resources/gradlelens.init.gradle" || ! -f "$ROOT/Sources/GradleLensCore/Resources/gradlelens-collector.jar" ]]; then
+  echo "error: missing bundled gradlelens.init.gradle or gradlelens-collector.jar" >&2
+  exit 2
+fi
+if [[ -n "${GRADLELENS_TEST_LIBS:-}" && ! -d "$GRADLELENS_TEST_LIBS" ]]; then
+  echo "error: GRADLELENS_TEST_LIBS directory does not exist: $GRADLELENS_TEST_LIBS" >&2
   exit 2
 fi
 
@@ -97,13 +110,32 @@ assert "PRIVATE_ASSERTION_SENTINEL" not in raw, f"{name}: leaked assertion senti
 assert "PRIVATE_OUTPUT_SENTINEL" not in raw, f"{name}: leaked output sentinel"
 data = json.loads(raw)
 assert data["schemaVersion"] == 2
-assert data["collectorVersion"] == "0.5.0"
+assert data["collectorVersion"] == "0.5.2"
 cc_line = next((l for l in log_path.read_text().splitlines() if "Configuration cache entry" in l or "Reusing configuration cache" in l), "")
-test_task = next((t for t in data["tasks"] if t["path"] == ":test"), None)
+target_task = ":distinctSuitesTest" if name == "distinct-suites" else (":independentTest" if name == "independent" else ":test")
+test_task = next((t for t in data["tasks"] if t["path"] == target_task), None)
 tests = data.get("tests")
 print(f"=== {name} ({cc_line or 'no-cc'}) task={test_task['result'] if test_task else 'none'} tests={'null' if tests is None else len(tests)} ===")
 for row in (tests or []):
-    print(f"  {row['task']} {row['className']}.{row['name']} attempt={row['attempt']} result={row['result']} failures={row['failures']} durMs={row['endMs'] - row['startMs']}")
+    retry_flag = row.get("retryConfirmed")
+    print(f"  {row['task']} [{row['suite']}] {row['className']}.{row['name']} attempt={row['attempt']} result={row['result']} retryConfirmed={retry_flag} failures={row['failures']} durMs={row['endMs'] - row['startMs']}")
+if name == "distinct-suites":
+    assert tests is not None and len(tests) == 2, f"{name}: expected 2 tests, got {tests}"
+    assert all(r["attempt"] == 1 for r in tests), f"{name}: expected attempt=1 for both suites"
+    assert all(not r.get("retryConfirmed") for r in tests), f"{name}: unexpected retryConfirmed"
+    shop = [r for r in tests if "shop" in r["suite"].split(" > ")]
+    orders = [r for r in tests if "orders" in r["suite"].split(" > ")]
+    assert len(shop) == 1 and shop[0]["result"] == "failed", f"{name}: expected 1 failed shop test, got {shop}"
+    assert len(orders) == 1 and orders[0]["result"] == "passed", f"{name}: expected 1 passed orders test, got {orders}"
+elif name == "independent":
+    import xml.etree.ElementTree as ET
+    xml = ET.parse(log_path.parent / "TestLab/build/test-results/independentTest/TEST-lab.IndependentTest.xml")
+    assert xml.getroot().get("tests") == "2" and xml.getroot().get("failures") == "1"
+    assert [r["result"] for r in tests] == ["failed", "passed"]
+    assert all(not r.get("retryConfirmed") for r in tests)
+elif name in ("retries", "retries-cc-reuse"):
+    assert tests is not None and len(tests) == 5, f"{name}: expected 5 attempts, got {tests}"
+    assert all(not r.get("retryConfirmed") for r in tests), f"{name}: unconfigured retry must not set retryConfirmed"
 PY
 }
 
@@ -113,5 +145,30 @@ run_case up-to-date       0 test
 run_case restored         0 test
 run_case retries          1 test -PincludeRetry
 run_case retries-cc-reuse 1 test -PincludeRetry --rerun-tasks
+run_case distinct-suites  1 distinctSuitesTest
+run_case independent  1 independentTest
 
-GRADLELENS_TEST_CAPTURE_LAB="$LAB" swift test --filter TestCaptureTests
+for scenario in passing up-to-date restored retries retries-cc-reuse distinct-suites independent; do
+  scenario_runs="$LAB/scenarios/$scenario/.gradle/gradlelens/runs"
+  if [[ ! -d "$scenario_runs" ]]; then
+    echo "error: missing scenario runs directory: $scenario_runs" >&2
+    exit 1
+  fi
+  report_count="$(find "$scenario_runs" -maxdepth 1 -name 'scan-*.json' -type f | wc -l | tr -d ' ')"
+  if [[ "$report_count" -ne 1 ]]; then
+    echo "error: scenario $scenario expected 1 scan-*.json report, found $report_count" >&2
+    exit 1
+  fi
+done
+
+SWIFT_LOG="$LAB/swift-test.log"
+set +e
+GRADLELENS_REQUIRE_LAB=1 GRADLELENS_TEST_CAPTURE_LAB="$LAB" \
+  swift test --filter TestCaptureTests/realGradleTestCaptureLab 2>&1 | tee "$SWIFT_LOG"
+SWIFT_EXIT=${PIPESTATUS[0]}
+set -e
+if [[ "$SWIFT_EXIT" -ne 0 ]]; then
+  echo "error: swift test failed with exit code $SWIFT_EXIT" >&2
+  exit "$SWIFT_EXIT"
+fi
+python3 "$ROOT/Scripts/Probes/check-swift-lab.py" "$SWIFT_LOG" "Real Gradle TestLab capture verifies all 7 scenarios through BuildIndexer and BuildHistoryStore"

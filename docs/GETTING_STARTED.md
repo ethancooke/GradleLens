@@ -61,6 +61,8 @@ In **Runs**, choose **Inspect log or JUnit XML** and select the plain console lo
 
 ## Inspect test results
 
+In a captured run, **Repeated without retry confirmation** means Gradle reported the same task, suite, class and test name more than once. Independent cases can share those labels even when retries are enabled. GradleLens keeps any observed failure visible. For evidence that a later pass was a retry, inspect the merged JUnit XML for that invocation.
+
 In **Runs**, choose **Inspect log or JUnit XML**. Select a single XML report, usually under the module's `build/test-results/test/` directory. Search for a class or test name, or filter for failures, passes on retry and skips.
 
 GradleLens counts the test case rows in the file. A merged report can show **Passed on retry** or a failure with multiple attempts. Separate rows with the same name stay separate because they could be distinct tests. The time shown is the XML row's duration. A dash means no usable duration was recorded.

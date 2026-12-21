@@ -1,13 +1,19 @@
-# Packaging lab prototype (Roadmap 1.4)
+# Collector packaging
 
-Self-contained, offline lab prototype comparing the current Kotlin DSL init script (`Sources/GradleLensCore/Resources/gradlelens.init.gradle.kts`) against a minimal Groovy init-script bootstrap loading a locally compiled collector JAR (`com.gradlelens.collector.GradleLensPlugin`).
+The production collector source lives in this directory. The application bundles a Groovy bootstrap and the matching Java 21 JAR. To update both after editing the Java sources, run these commands from the repository root with JDK 21 and a supported Gradle installation.
 
-Nothing under `Sources/`, `Tests/`, `docs/`, `roadmap.md`, or `Scripts/test-capture.sh` is modified by this lab.
+```sh
+bash Scripts/Probes/packaging-lab/build-collector.sh Sources/GradleLensCore/Resources/gradlelens-collector.jar
+bash Scripts/Probes/packaging-lab/check-jar-parity.sh
+bash Scripts/Probes/helper-compatibility-lab/run-probe.sh
+```
+
+Writing the bundled JAR updates its SHA-256 digest in the bootstrap. Keep both files together and record the prior file digests in `CaptureScriptInstaller` for upgrades. A default lab build writes only under `.build`. The historical packaging benchmarks below use their own bootstrap scripts.
 
 ## Layout
 
 - `build-collector.sh` — compiles `src/**/*.java` offline with JDK 21 (`javac --release 21 -Xlint:all`) against the installed Gradle distribution's `lib/*.jar` (resolving Homebrew symlinks to `libexec/lib` when needed) and packages `gradlelens-collector.jar` (defaults to `.build/packaging-lab/gradlelens-collector.jar`).
-- `src/com/gradlelens/collector/` — pure Java 21 port of `GradleLensPlugin`, `GradleLensFinish`, `GradleLensCollector`, and a zero-dependency RFC 8259 `JsonWriter`. Preserves `schemaVersion: 2`, `collectorVersion: "0.2.0"`, execution-time UUID identity, `FlowAction` `BuildWorkResult` handling, outcome/reason categorization, `changedInputs`, script tracing/SHA-256 fingerprints, git HEAD/commit reading, and execution-time `projects-v1.txt` inclusion checking.
+- `src/com/gradlelens/collector/` — pure Java 21 port of `GradleLensPlugin`, `GradleLensFinish`, `GradleLensCollector`, and a zero-dependency RFC 8259 `JsonWriter`. Preserves `schemaVersion: 2`, execution-time UUID identity, `FlowAction` `BuildWorkResult` handling, outcome/reason categorization, `changedInputs`, script tracing/SHA-256 fingerprints, git HEAD/commit reading, and execution-time `projects-v1.txt` inclusion checking.
 - `gradlelens-bootstrap.init.gradle` — minimal Groovy DSL bootstrap (avoids Kotlin DSL init-script compilation on fresh Gradle homes) that loads `gradlelens/gradlelens-collector.jar` from `gradle.gradleUserHomeDir` via `initscript { dependencies { classpath files(...) } }`.
 - `gradlelens-bootstrap.init.gradle.kts` — optional minimal Kotlin DSL bootstrap for isolating Groovy vs Kotlin bootstrap overhead.
 - `benchmark-packaging.py` — offline harness modeled on `Scripts/benchmark-capture.py`. Compares `off`, `kts-included`, `kts-excluded`, `jar-bootstrap-included`, and `jar-bootstrap-excluded` (plus optional `--include-kts-bootstrap`), rotates execution order per step and fresh home, validates report parity (schema, keys, tasks, reasons, `changedInputs`, git metadata, session trace, config-cache reuse, exit codes, toggle-off on cached config, zero reports when excluded), and emits JSON + Markdown summary tables.

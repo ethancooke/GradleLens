@@ -279,17 +279,26 @@ public enum TestHistoryAnalyzer {
         var grouped: [String: [RunObservation]] = [:]
 
         for detail in ordered {
-            // Missing, up-to-date, or cache-restored runs report nil testExecutions
-            // and must never be counted as passes, failures, or skips.
-            guard let executions = detail.report?.testExecutions, !executions.isEmpty else {
+            // Missing, up-to-date, or cache-restored runs/tasks must never be counted
+            // as executed test passes, failures, or skips.
+            guard let report = detail.report, let executions = report.testExecutions, !executions.isEmpty else {
                 continue
             }
             guard seenRuns.insert(detail.record.id).inserted else {
                 continue
             }
-            let relevant = caseKeyFilter.map { key in
-                executions.filter { $0.caseKey == key }
-            } ?? executions
+            let nonExecutedTaskPaths = Set(
+                report.tasks
+                    .filter { $0.result == .fromCache || $0.result == .upToDate }
+                    .map(\.path)
+            )
+            let relevant = executions.filter { execution in
+                guard !nonExecutedTaskPaths.contains(execution.taskPath) else { return false }
+                if let caseKeyFilter {
+                    return execution.caseKey == caseKeyFilter
+                }
+                return true
+            }
             guard !relevant.isEmpty else { continue }
 
             for summary in TestCaseSummary.summarize(relevant) {

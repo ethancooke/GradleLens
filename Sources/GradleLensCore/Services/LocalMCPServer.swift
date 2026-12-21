@@ -618,12 +618,14 @@ public actor LocalMCPServer {
                     outcomes.append(
                         .object([
                             "run_id": .string(record.id.uuidString),
+                            "case_key": .string(attempt.caseKey),
                             "task_path": .string(attempt.taskPath),
                             "suite_name": .string(attempt.suiteName),
                             "class_name": .string(attempt.className),
                             "test_name": .string(attempt.testName),
                             "attempt": .int(attempt.attempt),
                             "outcome": .string(attempt.outcome.rawValue),
+                            "retry_evidence": .string(attempt.retryEvidence.rawValue),
                             "duration_seconds": .double(attempt.duration),
                             "failure_count": .int(attempt.failureCount),
                         ])

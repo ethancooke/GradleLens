@@ -33,10 +33,10 @@ public final class GradleLensDependencyObserver implements Action<ResolvableDepe
             // Only inspect the already-resolved graph; never request files, artifacts, or other configurations.
             Set<? extends DependencyResult> allDependencies = dependencies.getResolutionResult().getAllDependencies();
             collector.get().recordDependencyGraph(path, allDependencies);
-        } catch (Exception ignored) {
+        } catch (Exception | LinkageError ignored) {
             try {
                 collector.get().markDependenciesPartial();
-            } catch (Exception ignoredNested) {
+            } catch (Exception | LinkageError ignoredNested) {
                 // Never affect the build result when telemetry fails.
             }
         }

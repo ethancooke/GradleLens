@@ -99,7 +99,7 @@ public abstract class GradleLensPlugin implements Plugin<Gradle> {
             gradle.projectsEvaluated(g -> {
                 try {
                     collector.get().markConfigurationComplete();
-                } catch (Exception ignored) {
+                } catch (Exception | LinkageError ignored) {
                     // Never affect the build result when telemetry fails.
                 }
             });
@@ -121,8 +121,12 @@ public abstract class GradleLensPlugin implements Plugin<Gradle> {
         @SuppressWarnings("unchecked")
         Provider<GradleLensCollector> service = (Provider<GradleLensCollector>) registration.getService();
         project.getTasks().withType(Test.class).configureEach(task -> {
-            task.usesService(service);
-            task.addTestListener(new GradleLensTestListener(task.getPath(), service));
+            try {
+                task.usesService(service);
+                task.addTestListener(new GradleLensTestListener(task.getPath(), service));
+            } catch (Exception | LinkageError ignored) {
+                // Task realization can happen long after the bootstrap has returned.
+            }
         });
     }
 
@@ -134,8 +138,12 @@ public abstract class GradleLensPlugin implements Plugin<Gradle> {
         }
         @SuppressWarnings("unchecked")
         Provider<GradleLensCollector> service = (Provider<GradleLensCollector>) registration.getService();
-        project.getConfigurations().configureEach(configuration ->
-                configuration.getIncoming().afterResolve(new GradleLensDependencyObserver(service))
-        );
+        project.getConfigurations().configureEach(configuration -> {
+            try {
+                configuration.getIncoming().afterResolve(new GradleLensDependencyObserver(service));
+            } catch (Exception | LinkageError ignored) {
+                // Dependency observation is optional.
+            }
+        });
     }
 }

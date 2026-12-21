@@ -173,6 +173,74 @@ public struct PortableScanExporter: Sendable {
         var strippedJDKPath = false
         var strippedHomeProjectLabel = false
         var redactedTextPattern = false
+        var sanitizedProfileLabels = false
+        var sanitizedTaskMetadata = false
+        var sanitizedTestMetadata = false
+        var sanitizedTrace = false
+        var sanitizedDependencyGraphs = false
+    }
+
+    static func sanitizeBundleForImport(_ bundle: PortableScanBundle) -> PortableScanBundle {
+        var notes = SanitizationNotes()
+        let sanitizedRuns = bundle.runs.map { run in
+            sanitizeRun(run, clearDirectory: true, notes: &notes)
+        }
+        return PortableScanBundle(
+            schemaVersion: bundle.schemaVersion,
+            bundleID: bundle.bundleID,
+            exportedAt: bundle.exportedAt,
+            exporterCollectorVersion: sanitizeCollectorVersion(bundle.exporterCollectorVersion),
+            selection: bundle.selection,
+            kind: bundle.kind,
+            runs: sanitizedRuns,
+            privateDiagnosticsExcluded: true
+        )
+    }
+
+    private static func sanitizeCollectorVersion(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ReportContract.validCollectorVersion(trimmed) else { return ReportContract.collectorVersion }
+        return trimmed
+    }
+
+    private static func sanitizeRun(
+        _ run: PortableScanRun,
+        clearDirectory: Bool,
+        notes: inout SanitizationNotes
+    ) -> PortableScanRun {
+        let projectLabel = sanitizeProjectLabelStatic(run.projectLabel, notes: &notes)
+        var context = sanitizeContextStatic(run.context, notes: &notes)
+        if clearDirectory {
+            context.directory = ""
+        }
+        let sanitizedReport = run.report.map { report in
+            sanitizeReportStatic(
+                report,
+                includeTaskTimings: true,
+                includeTraceMetadata: true,
+                includeTestMetadata: true,
+                includeDependencyGraphs: true,
+                notes: &notes
+            )
+        }
+        return PortableScanRun(
+            id: run.id,
+            projectLabel: projectLabel,
+            startedAt: run.startedAt,
+            duration: run.duration,
+            outcome: run.outcome,
+            requestedTasks: run.requestedTasks.compactMap {
+                let cleaned = sanitizeStringStatic($0, maxLength: 200, notes: &notes)
+                return cleaned.isEmpty ? nil : cleaned
+            },
+            gradleVersion: run.gradleVersion.map { sanitizeStringStatic($0, maxLength: 64, notes: &notes) },
+            gitBranch: sanitizeOptionalStringStatic(run.gitBranch, maxLength: 160, notes: &notes),
+            gitCommit: sanitizeCommitStatic(run.gitCommit, notes: &notes),
+            context: context,
+            report: sanitizedReport,
+            tags: sanitizeTagsStatic(run.tags, notes: &notes),
+            trigger: sanitizeOptionalStringStatic(run.trigger, maxLength: 80, notes: &notes)
+        )
     }
 
     private func buildPreview(
@@ -242,7 +310,10 @@ public struct PortableScanExporter: Sendable {
                     startedAt: record.startedAt,
                     duration: record.duration,
                     outcome: record.outcome,
-                    requestedTasks: record.requestedTasks.map { sanitizeString($0, maxLength: 200, notes: &notes) },
+                    requestedTasks: record.requestedTasks.compactMap {
+                        let cleaned = sanitizeString($0, maxLength: 200, notes: &notes)
+                        return cleaned.isEmpty ? nil : cleaned
+                    },
                     gradleVersion: record.gradleVersion.map { sanitizeString($0, maxLength: 64, notes: &notes) },
                     gitBranch: sanitizedBranch,
                     gitCommit: sanitizedCommit,
@@ -366,6 +437,21 @@ public struct PortableScanExporter: Sendable {
         if !selection.includeContextTags {
             redactions.append("Context tags and triggers omitted")
         }
+        if notes.sanitizedProfileLabels {
+            redactions.append("Private paths or sensitive patterns redacted from profile labels")
+        }
+        if notes.sanitizedTaskMetadata {
+            redactions.append("Private paths or sensitive patterns redacted from task metadata")
+        }
+        if notes.sanitizedTestMetadata {
+            redactions.append("Private paths or sensitive patterns redacted from test metadata")
+        }
+        if notes.sanitizedTrace {
+            redactions.append("Unsafe paths or sensitive names removed from trace metadata")
+        }
+        if notes.sanitizedDependencyGraphs {
+            redactions.append("Private paths or sensitive patterns redacted from dependency graphs")
+        }
         if notes.redactedTextPattern {
             redactions.append("Potential sensitive patterns or home paths redacted")
         }
@@ -391,6 +477,10 @@ public struct PortableScanExporter: Sendable {
     }
 
     private func sanitizeProjectLabel(_ raw: String, notes: inout SanitizationNotes) -> String {
+        Self.sanitizeProjectLabelStatic(raw, notes: &notes)
+    }
+
+    private static func sanitizeProjectLabelStatic(_ raw: String, notes: inout SanitizationNotes) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "project" }
 
@@ -407,11 +497,11 @@ public struct PortableScanExporter: Sendable {
             : normalized
 
         let segments = trimmedTrailing.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        if normalized.hasPrefix("/Users/") && segments.count <= 2 {
+        if normalized.lowercased().hasPrefix("/users/") && segments.count <= 2 {
             notes.strippedHomeProjectLabel = true
             return "project"
         }
-        if normalized.hasPrefix("/home/") && segments.count <= 2 {
+        if normalized.lowercased().hasPrefix("/home/") && segments.count <= 2 {
             notes.strippedHomeProjectLabel = true
             return "project"
         }
@@ -423,18 +513,32 @@ public struct PortableScanExporter: Sendable {
             candidate = normalized
         }
 
-        if candidate.isEmpty || candidate == "." || candidate == ".." || candidate.hasPrefix("~") {
+        let isDriveOrScheme = candidate.count == 2
+            && candidate[candidate.startIndex].isLetter
+            && candidate[candidate.index(after: candidate.startIndex)] == ":"
+            || candidate.lowercased() == "file:"
+
+        if candidate.isEmpty || candidate == "." || candidate == ".." || candidate.hasPrefix("~") || isDriveOrScheme {
+            notes.strippedHomeProjectLabel = true
             return "project"
         }
 
-        let cleaned = stripControlCharacters(candidate)
-        guard !cleaned.isEmpty else { return "project" }
+        let redacted = redactStatic(candidate, notes: &notes)
+        let cleaned = stripControlCharactersStatic(redacted)
+            .replacingOccurrences(of: "/", with: "")
+            .replacingOccurrences(of: "\\", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, cleaned != ".", cleaned != "..", !cleaned.hasPrefix("~") else { return "project" }
         return String(cleaned.prefix(120))
     }
 
     private func sanitizeContext(_ context: RunContext, notes: inout SanitizationNotes) -> RunContext {
+        Self.sanitizeContextStatic(context, notes: &notes)
+    }
+
+    private static func sanitizeContextStatic(_ context: RunContext, notes: inout SanitizationNotes) -> RunContext {
         var copy = context
-        copy.directory = sanitizeRelativeDirectory(context.directory, notes: &notes)
+        copy.directory = sanitizeRelativeDirectoryStatic(context.directory, notes: &notes)
 
         if let rawFailure = context.failure, !rawFailure.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if let safeClass = FailureClassifier.sanitizeExceptionClass(rawFailure) {
@@ -452,47 +556,59 @@ public struct PortableScanExporter: Sendable {
 
         if let jdk = context.jdk {
             let trimmed = jdk.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.hasPrefix("/") || trimmed.hasPrefix("~") || trimmed.contains("/Users/") || trimmed.contains("/home/") {
+            if hasAbsoluteOrPrivatePathPrefix(trimmed)
+                || DiagnosticRedactor.redactForPortableExport(trimmed).categories.contains(.homePath) {
                 notes.strippedJDKPath = true
                 copy.jdk = nil
             } else {
-                copy.jdk = sanitizeOptionalString(trimmed, maxLength: 64, notes: &notes)
+                copy.jdk = sanitizeOptionalStringStatic(trimmed, maxLength: 64, notes: &notes)
             }
         }
 
         copy.flags = context.flags.compactMap { flag in
-            let redacted = redact(flag, notes: &notes)
-            let cleaned = stripControlCharacters(redacted).trimmingCharacters(in: .whitespacesAndNewlines)
-            return cleaned.isEmpty ? nil : String(cleaned.prefix(120))
+            let cleaned = sanitizeStringStatic(flag, maxLength: 120, notes: &notes)
+            return cleaned.isEmpty ? nil : cleaned
         }
         copy.exclusions = context.exclusions.compactMap { value in
-            let cleaned = sanitizeString(value, maxLength: 200, notes: &notes)
+            let cleaned = sanitizeStringStatic(value, maxLength: 200, notes: &notes)
             return cleaned.isEmpty ? nil : cleaned
         }
         copy.failedTasks = context.failedTasks.compactMap { value in
-            let cleaned = sanitizeString(value, maxLength: 200, notes: &notes)
+            let cleaned = sanitizeStringStatic(value, maxLength: 200, notes: &notes)
             return cleaned.isEmpty ? nil : cleaned
         }
         copy.collectorVersion = context.collectorVersion.flatMap {
-            sanitizeOptionalString($0, maxLength: 32, notes: &notes)
+            sanitizeOptionalStringStatic($0, maxLength: 32, notes: &notes)
         }
         return copy
     }
 
+    private static func hasAbsoluteOrPrivatePathPrefix(_ raw: String) -> Bool {
+        let normalized = raw.replacingOccurrences(of: "\\", with: "/")
+        let hasWindowsDrive = normalized.count >= 2
+            && normalized[normalized.startIndex].isLetter
+            && normalized[normalized.index(after: normalized.startIndex)] == ":"
+            && (normalized.count == 2 || normalized[normalized.index(normalized.startIndex, offsetBy: 2)] == "/")
+        let lower = normalized.lowercased()
+        return normalized.hasPrefix("/")
+            || normalized.hasPrefix("~")
+            || hasWindowsDrive
+            || lower.hasPrefix("file://")
+            || lower.contains("/users/")
+            || lower.contains("/home/")
+    }
+
     private func sanitizeRelativeDirectory(_ raw: String, notes: inout SanitizationNotes) -> String {
+        Self.sanitizeRelativeDirectoryStatic(raw, notes: &notes)
+    }
+
+    private static func sanitizeRelativeDirectoryStatic(_ raw: String, notes: inout SanitizationNotes) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
 
         let normalized = trimmed.replacingOccurrences(of: "\\", with: "/")
-        let hasWindowsDrive = normalized.count >= 2
-            && normalized[normalized.startIndex].isLetter
-            && normalized[normalized.index(after: normalized.startIndex)] == ":"
-
-        if normalized.hasPrefix("/")
-            || normalized.hasPrefix("~")
-            || hasWindowsDrive
-            || normalized.contains("/Users/")
-            || normalized.contains("/home/") {
+        if hasAbsoluteOrPrivatePathPrefix(trimmed)
+            || DiagnosticRedactor.redactForPortableExport(trimmed).categories.contains(.homePath) {
             notes.strippedDirectory = true
             return ""
         }
@@ -503,7 +619,9 @@ public struct PortableScanExporter: Sendable {
             return ""
         }
 
-        let filtered = segments.filter { $0 != "." }.map { stripControlCharacters(String($0)) }
+        let filtered = segments.filter { $0 != "." }.map { segment in
+            stripControlCharactersStatic(redactStatic(String(segment), notes: &notes))
+        }
         let joined = filtered.joined(separator: "/")
         return String(joined.prefix(240))
     }
@@ -513,63 +631,325 @@ public struct PortableScanExporter: Sendable {
         selection: PortableScanSelection,
         notes: inout SanitizationNotes
     ) -> ProfileReport {
+        Self.sanitizeReportStatic(
+            report,
+            includeTaskTimings: selection.includeTaskTimings,
+            includeTraceMetadata: selection.includeTraceMetadata,
+            includeTestMetadata: selection.includeTestMetadata,
+            includeDependencyGraphs: selection.includeDependencyGraphs,
+            notes: &notes
+        )
+    }
+
+    private static func sanitizeReportStatic(
+        _ report: ProfileReport,
+        includeTaskTimings: Bool,
+        includeTraceMetadata: Bool,
+        includeTestMetadata: Bool,
+        includeDependencyGraphs: Bool,
+        notes: inout SanitizationNotes
+    ) -> ProfileReport {
+        let sanitizedSummary = sanitizeSummaryStatic(report.summary, notes: &notes)
+        let configuration = sanitizeNamedDurationsStatic(report.configuration, notes: &notes)
+        let dependencyResolution = sanitizeNamedDurationsStatic(report.dependencyResolution, notes: &notes)
+        let artifactTransforms = sanitizeNamedDurationsStatic(report.artifactTransforms, notes: &notes)
+        let projectTotals = sanitizeNamedDurationsStatic(report.projectTotals, notes: &notes)
+
         let tasks: [ProfileTask]
-        if selection.includeTaskTimings {
+        if includeTaskTimings {
+            var seenPaths: Set<String> = []
+            seenPaths.reserveCapacity(report.tasks.count)
             tasks = report.tasks.map { task in
-                ProfileTask(
-                    path: sanitizeString(task.path, maxLength: 240, notes: &notes),
+                var taskRedacted = false
+                let rawPath = sanitizeStringStatic(task.path, maxLength: 240, notes: &notes, didRedact: &taskRedacted)
+                let basePath = rawPath.isEmpty ? "[REDACTED_PATH]" : rawPath
+                let uniquePath = disambiguateTaskPath(basePath, seen: &seenPaths)
+                let rawResult = sanitizeStringStatic(task.rawResult, maxLength: 64, notes: &notes, didRedact: &taskRedacted)
+                let reasons = task.reasons.map {
+                    sanitizeStringStatic($0, maxLength: 240, notes: &notes, didRedact: &taskRedacted)
+                }
+                let changedInputs = task.changedInputs?.map {
+                    sanitizeStringStatic($0, maxLength: 120, notes: &notes, didRedact: &taskRedacted)
+                }
+                let cacheReason = task.cacheEligibilityReason.map {
+                    sanitizeStringStatic($0, maxLength: 120, notes: &notes, didRedact: &taskRedacted)
+                }
+                if taskRedacted {
+                    notes.sanitizedTaskMetadata = true
+                }
+                return ProfileTask(
+                    path: uniquePath,
                     duration: task.duration,
                     result: task.result,
-                    rawResult: sanitizeString(task.rawResult, maxLength: 64, notes: &notes),
+                    rawResult: rawResult,
                     startOffset: task.startOffset,
-                    reasons: task.reasons.map { sanitizeString($0, maxLength: 240, notes: &notes) },
+                    reasons: reasons,
                     incremental: task.incremental,
-                    changedInputs: task.changedInputs?.map { sanitizeString($0, maxLength: 120, notes: &notes) },
+                    changedInputs: changedInputs,
                     cacheEligibility: task.cacheEligibility,
-                    cacheEligibilityReason: task.cacheEligibilityReason.map {
-                        sanitizeString($0, maxLength: 120, notes: &notes)
-                    }
+                    cacheEligibilityReason: cacheReason
                 )
             }
         } else {
             tasks = []
         }
 
+        let testExecutions: [TestAttemptRecord]?
+        if includeTestMetadata, let rawTests = report.testExecutions {
+            testExecutions = rawTests.map { attempt in
+                var testRedacted = false
+                let taskPath = sanitizeStringStatic(attempt.taskPath, maxLength: 240, notes: &notes, didRedact: &testRedacted)
+                let suiteName = sanitizeStringStatic(attempt.suiteName, maxLength: 240, notes: &notes, didRedact: &testRedacted)
+                let className = sanitizeStringStatic(attempt.className, maxLength: 240, notes: &notes, didRedact: &testRedacted)
+                let testName = sanitizeStringStatic(attempt.testName, maxLength: 240, notes: &notes, didRedact: &testRedacted)
+                if testRedacted {
+                    notes.sanitizedTestMetadata = true
+                }
+                return TestAttemptRecord(
+                    taskPath: taskPath,
+                    suiteName: suiteName,
+                    className: className,
+                    testName: testName,
+                    attempt: attempt.attempt,
+                    outcome: attempt.outcome,
+                    duration: attempt.duration,
+                    startOffset: attempt.startOffset,
+                    failureCount: attempt.failureCount,
+                    retryEvidence: attempt.retryEvidence
+                )
+            }
+        } else {
+            testExecutions = nil
+        }
+
+        let trace: BuildTrace?
+        if includeTraceMetadata, let rawTrace = report.trace {
+            trace = sanitizeTraceStatic(rawTrace, notes: &notes)
+        } else {
+            trace = nil
+        }
+
+        let dependencyGraphs: [ResolvedConfigurationGraph]?
+        if includeDependencyGraphs, let rawGraphs = report.dependencyGraphs {
+            dependencyGraphs = sanitizeDependencyGraphsStatic(rawGraphs, notes: &notes)
+        } else {
+            dependencyGraphs = nil
+        }
+
         return ProfileReport(
             sourcePath: "",
             startedAt: report.startedAt,
-            requestedTasks: report.requestedTasks.map { sanitizeString($0, maxLength: 200, notes: &notes) },
-            summary: report.summary,
-            configuration: report.configuration,
-            dependencyResolution: report.dependencyResolution,
-            artifactTransforms: report.artifactTransforms,
-            projectTotals: report.projectTotals,
+            requestedTasks: report.requestedTasks.compactMap {
+                let cleaned = sanitizeStringStatic($0, maxLength: 200, notes: &notes)
+                return cleaned.isEmpty ? nil : cleaned
+            },
+            summary: sanitizedSummary,
+            configuration: configuration,
+            dependencyResolution: dependencyResolution,
+            artifactTransforms: artifactTransforms,
+            projectTotals: projectTotals,
             tasks: tasks,
             declaredOutcome: report.declaredOutcome,
-            generator: report.generator.map { sanitizeString($0, maxLength: 80, notes: &notes) },
-            trace: selection.includeTraceMetadata ? report.trace : nil,
-            testExecutions: selection.includeTestMetadata ? report.testExecutions : nil,
-            dependencyGraphs: selection.includeDependencyGraphs ? report.dependencyGraphs : nil
+            generator: report.generator.map { sanitizeStringStatic($0, maxLength: 80, notes: &notes) },
+            trace: trace,
+            testExecutions: testExecutions,
+            dependencyGraphs: dependencyGraphs
         )
     }
 
+    private static func disambiguateTaskPath(_ basePath: String, seen: inout Set<String>) -> String {
+        if seen.insert(basePath).inserted {
+            return basePath
+        }
+        var suffix = 2
+        while true {
+            let candidate = "\(String(basePath.prefix(228))) #\(suffix)"
+            if seen.insert(candidate).inserted {
+                return candidate
+            }
+            suffix += 1
+        }
+    }
+
+    private static func sanitizeSummaryStatic(_ summary: ProfileSummary, notes: inout SanitizationNotes) -> ProfileSummary {
+        let sanitizedAvailable = summary.available.map { names in
+            Set(names.compactMap { raw -> String? in
+                var didRedact = false
+                let cleaned = sanitizeStringStatic(raw, maxLength: 64, notes: &notes, didRedact: &didRedact)
+                if didRedact {
+                    notes.sanitizedProfileLabels = true
+                }
+                return cleaned.isEmpty ? nil : cleaned
+            })
+        }
+        return ProfileSummary(
+            totalBuildTime: summary.totalBuildTime,
+            startup: summary.startup,
+            settingsAndBuildSrc: summary.settingsAndBuildSrc,
+            loadingProjects: summary.loadingProjects,
+            configuringProjects: summary.configuringProjects,
+            artifactTransforms: summary.artifactTransforms,
+            taskExecution: summary.taskExecution,
+            available: sanitizedAvailable
+        )
+    }
+
+    private static func sanitizeNamedDurationsStatic(
+        _ entries: [NamedDuration],
+        notes: inout SanitizationNotes
+    ) -> [NamedDuration] {
+        entries.map { entry in
+            var entryRedacted = false
+            let name = sanitizeStringStatic(entry.name, maxLength: 240, notes: &notes, didRedact: &entryRedacted)
+            if entryRedacted {
+                notes.sanitizedProfileLabels = true
+            }
+            return NamedDuration(name: name, duration: entry.duration)
+        }
+    }
+
+    private static func sanitizeTraceStatic(_ trace: BuildTrace, notes: inout SanitizationNotes) -> BuildTrace? {
+        var didSanitize = false
+        let safeProperties = trace.properties.filter { raw in
+            let redacted = DiagnosticRedactor.redactForPortableExport(raw)
+            if redacted.count > 0 || !BuildTrace.safeName(raw) || raw.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
+                didSanitize = true
+                notes.redactedTextPattern = true
+                return false
+            }
+            return true
+        }
+
+        var seenFiles: Set<String> = []
+        let safeScripts = trace.scripts.compactMap { script -> BuildTrace.Script? in
+            let cleanedFile = stripControlCharactersStatic(script.file).trimmingCharacters(in: .whitespacesAndNewlines)
+            let fileRedacted = DiagnosticRedactor.redactForPortableExport(cleanedFile)
+            let isSafeRelativeFile = cleanedFile == script.file
+                && fileRedacted.count == 0
+                && !hasAbsoluteOrPrivatePathPrefix(cleanedFile)
+                && !cleanedFile.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains("..")
+                && cleanedFile.range(of: #"^(?:[A-Za-z0-9_-]{1,80}/){0,8}(?:build|settings)\.gradle(?:\.kts)?\z"#, options: .regularExpression) != nil
+
+            guard isSafeRelativeFile,
+                  Data(base64Encoded: script.sha256)?.count == 32,
+                  seenFiles.insert(cleanedFile).inserted else {
+                didSanitize = true
+                notes.redactedTextPattern = true
+                return nil
+            }
+
+            let safeMarkers = script.markers.compactMap { marker -> BuildTrace.Marker? in
+                guard (1...262_145).contains(marker.line) else {
+                    didSanitize = true
+                    return nil
+                }
+                let kindRedacted = DiagnosticRedactor.redactForPortableExport(marker.kind)
+                let nameRedacted = DiagnosticRedactor.redactForPortableExport(marker.name)
+                let isAllowedPropertyKind = ["gradleProperty", "hasProperty", "findProperty", "property"].contains(marker.kind)
+                guard kindRedacted.count == 0,
+                      nameRedacted.count == 0,
+                      !marker.kind.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+                      !marker.name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+                    didSanitize = true
+                    notes.redactedTextPattern = true
+                    return nil
+                }
+                if marker.isRule {
+                    guard marker.name.range(of: #"^:?[A-Za-z0-9_:-]{1,120}\z"#, options: .regularExpression) != nil else {
+                        didSanitize = true
+                        notes.redactedTextPattern = true
+                        return nil
+                    }
+                } else if isAllowedPropertyKind {
+                    guard BuildTrace.safeName(marker.name) else {
+                        didSanitize = true
+                        notes.redactedTextPattern = true
+                        return nil
+                    }
+                } else {
+                    didSanitize = true
+                    notes.redactedTextPattern = true
+                    return nil
+                }
+                return BuildTrace.Marker(kind: marker.kind, name: marker.name, line: marker.line)
+            }
+
+            return BuildTrace.Script(
+                file: cleanedFile,
+                sha256: script.sha256,
+                markers: Array(safeMarkers.prefix(128))
+            )
+        }
+
+        if didSanitize {
+            notes.sanitizedTrace = true
+        }
+        return BuildTrace(properties: Array(safeProperties.prefix(128)), scripts: Array(safeScripts.prefix(66)))
+    }
+
+    private static func sanitizeDependencyGraphsStatic(
+        _ graphs: [ResolvedConfigurationGraph],
+        notes: inout SanitizationNotes
+    ) -> [ResolvedConfigurationGraph] {
+        graphs.map { graph in
+            var graphRedacted = false
+            let configPath = sanitizeStringStatic(
+                graph.configurationPath,
+                maxLength: 240,
+                notes: &notes,
+                didRedact: &graphRedacted
+            )
+            let edges = graph.edges.map { edge in
+                DependencyEdge(
+                    from: sanitizeStringStatic(edge.from, maxLength: 240, notes: &notes, didRedact: &graphRedacted),
+                    requested: sanitizeStringStatic(edge.requested, maxLength: 240, notes: &notes, didRedact: &graphRedacted),
+                    selected: edge.selected.map {
+                        sanitizeStringStatic($0, maxLength: 240, notes: &notes, didRedact: &graphRedacted)
+                    },
+                    conflict: edge.conflict,
+                    unresolved: edge.unresolved,
+                    selectionReasons: edge.selectionReasons.map {
+                        sanitizeStringStatic($0, maxLength: 240, notes: &notes, didRedact: &graphRedacted)
+                    }
+                )
+            }
+            if graphRedacted {
+                notes.sanitizedDependencyGraphs = true
+            }
+            return ResolvedConfigurationGraph(
+                configurationPath: configPath,
+                edges: edges,
+                phase: graph.phase,
+                duration: graph.duration
+            )
+        }
+    }
+
     private func sanitizeCommit(_ raw: String?, notes: inout SanitizationNotes) -> String? {
+        Self.sanitizeCommitStatic(raw, notes: &notes)
+    }
+
+    private static func sanitizeCommitStatic(_ raw: String?, notes: inout SanitizationNotes) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil
         }
-        let redacted = redact(trimmed, notes: &notes)
-        let cleaned = stripControlCharacters(redacted)
+        let redacted = redactStatic(trimmed, notes: &notes)
+        let cleaned = stripControlCharactersStatic(redacted)
         guard cleaned.range(of: #"^[0-9A-Fa-f]{7,64}\z"#, options: .regularExpression) != nil else {
-            return sanitizeOptionalString(cleaned, maxLength: 64, notes: &notes)
+            return sanitizeOptionalStringStatic(cleaned, maxLength: 64, notes: &notes)
         }
         return cleaned
     }
 
     private func sanitizeTags(_ tags: [String], notes: inout SanitizationNotes) -> [String] {
+        Self.sanitizeTagsStatic(tags, notes: &notes)
+    }
+
+    private static func sanitizeTagsStatic(_ tags: [String], notes: inout SanitizationNotes) -> [String] {
         var seen: Set<String> = []
         var result: [String] = []
         for raw in tags {
-            guard let cleaned = sanitizeOptionalString(raw, maxLength: 64, notes: &notes) else { continue }
+            guard let cleaned = sanitizeOptionalStringStatic(raw, maxLength: 64, notes: &notes) else { continue }
             if seen.insert(cleaned).inserted {
                 result.append(cleaned)
             }
@@ -578,27 +958,49 @@ public struct PortableScanExporter: Sendable {
     }
 
     private func sanitizeOptionalString(_ raw: String?, maxLength: Int, notes: inout SanitizationNotes) -> String? {
+        Self.sanitizeOptionalStringStatic(raw, maxLength: maxLength, notes: &notes)
+    }
+
+    private static func sanitizeOptionalStringStatic(_ raw: String?, maxLength: Int, notes: inout SanitizationNotes) -> String? {
         guard let raw else { return nil }
-        let cleaned = sanitizeString(raw, maxLength: maxLength, notes: &notes)
+        let cleaned = sanitizeStringStatic(raw, maxLength: maxLength, notes: &notes)
         return cleaned.isEmpty ? nil : cleaned
     }
 
     private func sanitizeString(_ raw: String, maxLength: Int, notes: inout SanitizationNotes) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        let redacted = redact(trimmed, notes: &notes)
-        return String(stripControlCharacters(redacted).prefix(maxLength))
+        Self.sanitizeStringStatic(raw, maxLength: maxLength, notes: &notes)
     }
 
-    private func redact(_ text: String, notes: inout SanitizationNotes) -> String {
-        let result = DiagnosticRedactor.redactAll(text)
+    private static func sanitizeStringStatic(_ raw: String, maxLength: Int, notes: inout SanitizationNotes) -> String {
+        var didRedact = false
+        return sanitizeStringStatic(raw, maxLength: maxLength, notes: &notes, didRedact: &didRedact)
+    }
+
+    private static func sanitizeStringStatic(
+        _ raw: String,
+        maxLength: Int,
+        notes: inout SanitizationNotes,
+        didRedact: inout Bool
+    ) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let result = DiagnosticRedactor.redactForPortableExport(trimmed)
+        if result.count > 0 {
+            notes.redactedTextPattern = true
+            didRedact = true
+        }
+        return String(stripControlCharactersStatic(result.text).prefix(maxLength))
+    }
+
+    private static func redactStatic(_ text: String, notes: inout SanitizationNotes) -> String {
+        let result = DiagnosticRedactor.redactForPortableExport(text)
         if result.count > 0 {
             notes.redactedTextPattern = true
         }
         return result.text
     }
 
-    private func stripControlCharacters(_ text: String) -> String {
+    private static func stripControlCharactersStatic(_ text: String) -> String {
         String(text.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
     }
 

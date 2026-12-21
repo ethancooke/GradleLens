@@ -43,11 +43,16 @@ public struct CaptureScriptInstaller: Sendable {
         "a74784e9b1536732228fec4c6a5844e327418072a829767a3abd1c22980d2b09",
         "c2b74edd8caf6bf02511218d029765d33c268f47f24fd620d3d28d92ae17e6a5",
     ]
-    static let releasedBootstrapDigests: Set<String> = []
+    static let releasedBootstrapDigests: Set<String> = [
+        "f0ed0a11fee9c0a291bc771b3066f5d3e7c7738ab1791a9a3689b40d71350930",
+        "ff08255bbc91e69eafeb174b9521c472b02f1436416ffae0f01855bcc2e7a654",
+    ]
     static let releasedJarDigests: Set<String> = [
+        "eaeec7aaab4dabb636fc2225bf94e52d98248be4fa8c35fd035001ba84326961",
         "41222ddf2e53e8703eafdf4f3a49e6f648d8abb98bd7b7b43b936c8d778dc0da",
         "b7c7f24d0df8141022cba5f262665b11ca004b6413f3ffe64c865c6ed249def5",
         "e2c457ef580b725080ac8488499ce9e2181e4c9137b8e0880534db1f49f2a4c1",
+        "1ccc253184c41e8e167d61573017e0acc07d5788528476a1a6f3408b0cce2a07",
     ]
 
     enum FaultPoint: Sendable {

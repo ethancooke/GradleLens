@@ -226,6 +226,12 @@ struct DeepLinkTests {
         )
         #expect(testResult == .openTest(record: runA, attempts: [attempt1, attempt2]))
 
+        let legacyUniqueResult = try await router.resolve(
+            DeepLink.url(for: .test(runID: runA.id, caseKey: attempt1.legacyCaseKey)),
+            historyStore: store
+        )
+        #expect(legacyUniqueResult == .openTest(record: runA, attempts: [attempt1, attempt2]))
+
         let consoleResult = try await router.resolve(
             DeepLink.url(for: .consoleRange(runID: runA.id, entryID: entry.id, startLine: 2, endLine: 3)),
             historyStore: store,
@@ -403,5 +409,60 @@ struct DeepLinkTests {
             diagnosticsPolicy: linksOffPolicy
         )
         #expect(linksOffResult == .unavailable(.consoleRangeNotPermitted))
+    }
+
+    @Test("Disambiguates exact and legacy test deep links across suites")
+    func testDeepLinkSuiteDisambiguation() async throws {
+        let store = try BuildHistoryStore.inMemory()
+        let project = makeProject()
+        try await store.upsertProject(project)
+
+        let shop = TestAttemptRecord(
+            taskPath: ":distinctSuitesTest",
+            suiteName: "shop",
+            className: "lab.SharedOrderCase",
+            testName: "verifiesCheckout",
+            attempt: 1,
+            outcome: .failed,
+            duration: 0.2,
+            failureCount: 1
+        )
+        let orders = TestAttemptRecord(
+            taskPath: ":distinctSuitesTest",
+            suiteName: "orders",
+            className: "lab.SharedOrderCase",
+            testName: "verifiesCheckout",
+            attempt: 1,
+            outcome: .passed,
+            duration: 0.1,
+            failureCount: 0
+        )
+
+        let record = makeRecord(projectID: project.id, requestedTasks: [":distinctSuitesTest"])
+        try await store.save(
+            BuildDetail(record: record, report: makeReport(testExecutions: [shop, orders])),
+            stamp: "suites-stamp"
+        )
+
+        let shopResult = try await router.resolve(
+            DeepLink.url(for: .test(runID: record.id, caseKey: shop.caseKey)),
+            historyStore: store
+        )
+        #expect(shopResult == .openTest(record: record, attempts: [shop]))
+
+        let ordersResult = try await router.resolve(
+            DeepLink.url(for: .test(runID: record.id, caseKey: orders.caseKey)),
+            historyStore: store
+        )
+        #expect(ordersResult == .openTest(record: record, attempts: [orders]))
+
+        let ambiguousLegacyResult = try await router.resolve(
+            DeepLink.url(for: .test(runID: record.id, caseKey: shop.legacyCaseKey)),
+            historyStore: store
+        )
+        #expect(
+            ambiguousLegacyResult
+                == .unavailable(.itemNotFound("Test link is ambiguous across multiple suites in this run."))
+        )
     }
 }

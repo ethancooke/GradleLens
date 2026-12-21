@@ -313,6 +313,181 @@ public struct RunCoverageSummary: Sendable, Hashable {
     }
 }
 
+public enum RuntimeCompatibilityStatus: String, Sendable, Hashable {
+    case compatible = "Compatible (Java 21+)"
+    case incompatibleJVM = "Incompatible daemon JVM"
+    case unknownJVM = "Daemon JVM unknown"
+    case helperUnavailable = "Helper unavailable"
+    case helperDamaged = "Helper needs repair"
+    case excluded = "Project excluded"
+}
+
+public struct RuntimeCompatibility: Sendable, Hashable {
+    public static let minimumSupportedJavaMajor = 21
+
+    public let status: RuntimeCompatibilityStatus
+    public let observedJVM: String?
+    public let observedJVMMajor: Int?
+    public let minimumJavaMajor: Int
+    public let title: String
+    public let detail: String
+    public let recoveryAction: RecoveryAction?
+
+    public init(
+        status: RuntimeCompatibilityStatus,
+        observedJVM: String? = nil,
+        observedJVMMajor: Int? = nil,
+        minimumJavaMajor: Int = Self.minimumSupportedJavaMajor,
+        title: String,
+        detail: String,
+        recoveryAction: RecoveryAction? = nil
+    ) {
+        self.status = status
+        self.observedJVM = observedJVM
+        self.observedJVMMajor = observedJVMMajor
+        self.minimumJavaMajor = minimumJavaMajor
+        self.title = title
+        self.detail = detail
+        self.recoveryAction = recoveryAction
+    }
+
+    public static func parseJavaMajor(_ version: String?) -> Int? {
+        guard let trimmed = version?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return nil }
+        let parts = trimmed.split(whereSeparator: { $0 == "." || $0 == "-" || $0 == "+" || $0 == "_" })
+        guard let first = parts.first, let primary = Int(first) else { return nil }
+        if primary == 1, parts.count > 1, let legacyMajor = Int(parts[1]) {
+            return legacyMajor > 0 ? legacyMajor : nil
+        }
+        return primary > 0 ? primary : nil
+    }
+
+    static func evaluate(
+        status: CaptureInstallStatus?,
+        included: Bool,
+        observedJVM: String?,
+        review: Bool
+    ) -> RuntimeCompatibility {
+        let major = parseJavaMajor(observedJVM)
+        let requirementNote = "The bundled collector requires a Gradle daemon running on Java \(minimumSupportedJavaMajor)+ and skips capture safely (preserving build outcomes) on older daemon JVMs or when the collector JAR is missing or damaged."
+
+        func action(_ kind: RecoveryActionKind, _ title: String, _ detail: String) -> RecoveryAction? {
+            review ? nil : RecoveryAction(kind: kind, title: title, detail: detail)
+        }
+
+        if status?.installed != true {
+            return RuntimeCompatibility(
+                status: .helperUnavailable,
+                observedJVM: observedJVM,
+                observedJVMMajor: major,
+                title: "Helper not installed",
+                detail: "\(requirementNote) Install the optional helper in Settings to record ordinary builds, or use Capture a run.",
+                recoveryAction: action(
+                    .openSettings,
+                    "Open Settings",
+                    "Install the optional helper in Settings to record ordinary builds, or use Capture a run."
+                )
+            )
+        }
+        if status?.interrupted == true {
+            let reason = status?.conflict ?? "The collector JAR or bootstrap script is missing or incomplete."
+            return RuntimeCompatibility(
+                status: .helperDamaged,
+                observedJVM: observedJVM,
+                observedJVMMajor: major,
+                title: "Helper incomplete or interrupted",
+                detail: "\(reason) Capture is skipped safely so builds keep working until you repair the helper in Settings.",
+                recoveryAction: action(
+                    .openSettings,
+                    "Repair helper in Settings",
+                    "\(reason) Repair or reinstall the helper in Settings."
+                )
+            )
+        }
+        if status?.legacy == true {
+            return RuntimeCompatibility(
+                status: .helperDamaged,
+                observedJVM: observedJVM,
+                observedJVMMajor: major,
+                title: "Helper update required",
+                detail: "A recognized older helper is installed. Update it in Settings so the Java \(minimumSupportedJavaMajor)+ compatibility guard and current collector are active.",
+                recoveryAction: action(
+                    .openSettings,
+                    "Update helper in Settings",
+                    "Update the recognized older helper in Settings before recording new builds."
+                )
+            )
+        }
+        if status?.matchesBundled != true {
+            let reason = status?.conflict ?? "The installed helper or collector JAR differs from the bundled copy."
+            return RuntimeCompatibility(
+                status: .helperDamaged,
+                observedJVM: observedJVM,
+                observedJVMMajor: major,
+                title: "Helper modified or damaged",
+                detail: "\(reason) Capture is skipped safely if the JAR is damaged; review or reinstall the helper in Settings.",
+                recoveryAction: action(
+                    .openSettings,
+                    "Review helper in Settings",
+                    "\(reason) Review or reinstall the helper in Settings."
+                )
+            )
+        }
+        if !included {
+            return RuntimeCompatibility(
+                status: .excluded,
+                observedJVM: observedJVM,
+                observedJVMMajor: major,
+                title: "Project not included",
+                detail: "Automatic capture is skipped for excluded projects so unrelated builds stay unaffected. Include this project in Manage projects to enable automatic capture.",
+                recoveryAction: action(
+                    .manageProjects,
+                    "Manage projects",
+                    "Include this project in Manage projects if you want automatic capture."
+                )
+            )
+        }
+        guard let major else {
+            return RuntimeCompatibility(
+                status: .unknownJVM,
+                observedJVM: nil,
+                observedJVMMajor: nil,
+                title: "Daemon JVM unknown",
+                detail: "No daemon JVM version has been observed yet. GradleLens does not guess the daemon JVM from this app or PATH. \(requirementNote) Run ./gradlew --version in the project directory to check the daemon JVM, or verify org.gradle.java.home.",
+                recoveryAction: action(
+                    .captureRun,
+                    "Capture a run",
+                    "Run ./gradlew --version to check the daemon JVM (or verify org.gradle.java.home), or test a single invocation with Capture a run."
+                )
+            )
+        }
+        if major < minimumSupportedJavaMajor {
+            let display = observedJVM ?? "\(major)"
+            return RuntimeCompatibility(
+                status: .incompatibleJVM,
+                observedJVM: observedJVM,
+                observedJVMMajor: major,
+                title: "Daemon JVM Java \(major) is incompatible",
+                detail: "The latest captured run reported JVM \(display). \(requirementNote) Switch the Gradle daemon JVM to Java \(minimumSupportedJavaMajor)+ or verify org.gradle.java.home, then confirm with ./gradlew --version.",
+                recoveryAction: action(
+                    .inspectOutput,
+                    "Switch daemon JVM to Java \(minimumSupportedJavaMajor)+",
+                    "Switch the Gradle daemon JVM to Java \(minimumSupportedJavaMajor)+ or verify org.gradle.java.home, then confirm with ./gradlew --version."
+                )
+            )
+        }
+        let display = observedJVM ?? "\(major)"
+        return RuntimeCompatibility(
+            status: .compatible,
+            observedJVM: observedJVM,
+            observedJVMMajor: major,
+            title: "Compatible daemon JVM (Java \(major))",
+            detail: "The latest captured run reported JVM \(display). \(requirementNote)",
+            recoveryAction: nil
+        )
+    }
+}
+
 public struct CaptureHealth: Sendable {
     public enum State: String, Sendable {
         case review = "Review mode"
@@ -334,11 +509,14 @@ public struct CaptureHealth: Sendable {
     public let issues: [String]
     public let guidance: String
     public let recoveryAction: RecoveryAction?
+    public let compatibility: RuntimeCompatibility
     public let wrapper: String?
     public let tested: Bool
     public var needsAttention: Bool {
         !issues.isEmpty || latest?.context.partial == true || [.missing, .scope, .modified, .outdated].contains(state)
             || (latest != nil && !tested) || (state == .configured && lastTaskReport == nil)
+            || compatibility.status == .incompatibleJVM
+            || compatibility.status == .helperDamaged
     }
 
     public init(history: [BuildRecord], status: CaptureInstallStatus?, included: Bool, wrapper: String?,
@@ -356,7 +534,14 @@ public struct CaptureHealth: Sendable {
         lastTaskReport = taskReport
         partialCount = captures.filter(\.context.partial).count
         let versions = ["9.7.0", "9.7.1", "9.8.2"]
-        tested = versions.contains(latestRecord?.gradleVersion ?? "") && latestRecord?.context.jdk?.split(separator: ".").first == "21"
+        tested = versions.contains(latestRecord?.gradleVersion ?? "") && RuntimeCompatibility.parseJavaMajor(latestRecord?.context.jdk) == 21
+        let compat = RuntimeCompatibility.evaluate(
+            status: status,
+            included: included,
+            observedJVM: latestRecord?.context.jdk,
+            review: review
+        )
+        compatibility = compat
         if review {
             state = .review
             guidance = "History is in memory. Relaunch normally to manage automatic capture."
@@ -413,7 +598,11 @@ public struct CaptureHealth: Sendable {
             )
         } else {
             state = .configured
-            guidance = "The bundled helper and project list match. If a build is missing, check the IDE and terminal use this Gradle home and the same project root."
+            if compat.status == .incompatibleJVM {
+                guidance = "The bundled collector requires a Gradle daemon on Java 21+. The latest captured run reported JVM \(compat.observedJVM ?? "below 21"), so automatic capture is skipped safely without altering build outcomes."
+            } else {
+                guidance = "The bundled helper and project list match. If a build is missing, check the IDE and terminal use this Gradle home and the same project root."
+            }
             if !issues.isEmpty {
                 recoveryAction = RecoveryAction(
                     kind: .inspectOutput,
@@ -426,6 +615,8 @@ public struct CaptureHealth: Sendable {
                     title: "Inspect original build output",
                     detail: "The latest capture is incomplete or conflicting. Check the original build output."
                 )
+            } else if compat.status == .incompatibleJVM {
+                recoveryAction = compat.recoveryAction
             } else if taskReport == nil {
                 recoveryAction = RecoveryAction(
                     kind: .captureRun,

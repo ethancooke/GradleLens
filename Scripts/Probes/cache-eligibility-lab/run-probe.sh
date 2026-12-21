@@ -125,7 +125,7 @@ files = sorted(dest.glob("scan-*.json"))
 assert len(files) == 1, f"{name}: expected 1 report, got {len(files)}"
 data = json.loads(files[0].read_text())
 assert data["schemaVersion"] == 2
-assert data["collectorVersion"] == "0.5.0"
+assert data["collectorVersion"] == "0.5.2"
 cc_line = ""
 for line in log_path.read_text().splitlines():
     if "Configuration cache entry" in line or "Reusing configuration cache" in line:

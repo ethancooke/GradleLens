@@ -302,7 +302,7 @@ public enum DiagnosticRedactor {
         ),
         Rule(
             .credentials,
-            pattern: #"(?i)(?<![A-Za-z0-9])((?:-[PD])?(?:[A-Za-z0-9_.-]*?(?:password|passwd|secret|token|credential|signing_?key|private_?key|api_?key|client_?secret|set-cookie|cookie)|(?:[A-Za-z0-9_.-]*?auth(?!or|entic)))["']?\s*[:=]\s*)(?!\[REDACTED_[A-Z_]+\])(?:"[^"]*"|'[^']*'|[^\s,;)}\]]+)"#,
+            pattern: #"(?i)(?<![A-Za-z0-9])((?:-[PD])?(?:[A-Za-z0-9_.-]*?(?:password|passwd|secret|token|credential|signing_?key|private_?key|api_?key|client_?secret|set-cookie|cookie)|(?:[A-Za-z0-9_.-]*?auth(?!or|entic)))["']?\s*[:=]\s*)(?!\[REDACTED(?:_[A-Z_]+)?\])(?:"[^"]*"|'[^']*'|[^\s,;)}\]]+)"#,
             template: "$1[REDACTED]"
         ),
         Rule(
@@ -311,6 +311,16 @@ public enum DiagnosticRedactor {
             template: "~"
         ),
     ]
+
+    // A free-form path has no reliable end delimiter. Spaces, quotes and parentheses
+    // can all belong to the filename. Keep only the safe prefix of that field.
+    private static let portableExportRules: [Rule] = [
+        Rule(
+            .homePath,
+            pattern: #"(?is)(?<![\p{L}\p{N}_.\-/\\])(?:file:/|~[\\/]|[A-Z]:[\\/]|\\\\|/(?!\s|$)).*"#,
+            template: "[REDACTED_PATH]"
+        )
+    ] + Array(rules.dropLast())
 
     public static func preview(_ rawText: String, maxBytes: Int) -> RedactionPreview {
         let originalBytes = rawText.utf8.count
@@ -353,12 +363,21 @@ public enum DiagnosticRedactor {
     }
 
     static func redactAll(_ text: String) -> (text: String, count: Int, categories: Set<RedactionCategory>) {
+        apply(rules, to: text)
+    }
+
+    static func redactForPortableExport(_ text: String) -> (text: String, count: Int, categories: Set<RedactionCategory>) {
+        guard !text.isEmpty else { return ("", 0, []) }
+        return apply(portableExportRules, to: text)
+    }
+
+    private static func apply(_ ruleSet: [Rule], to text: String) -> (text: String, count: Int, categories: Set<RedactionCategory>) {
         guard !text.isEmpty else { return ("", 0, []) }
         var current = text
         var totalMatches = 0
         var categories: Set<RedactionCategory> = []
 
-        for rule in rules {
+        for rule in ruleSet {
             let mutable = NSMutableString(string: current)
             let range = NSRange(location: 0, length: mutable.length)
             let count = rule.regex.replaceMatches(in: mutable, options: [], range: range, withTemplate: rule.template)

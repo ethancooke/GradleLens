@@ -41,6 +41,25 @@ struct CaptureHealthView: View {
                         }
                     }
                     RunPanel {
+                        let compat = status.compatibility
+                        Label("Runtime compatibility", systemImage: compatibilitySymbol(compat.status))
+                            .font(.headline)
+                            .foregroundStyle(compatibilityColor(compat.status))
+                        LabeledContent("Status", value: compat.status.rawValue)
+                        LabeledContent("Daemon JVM", value: compat.observedJVM ?? "Unknown")
+                        LabeledContent("Required JVM", value: "Java \(compat.minimumJavaMajor)+")
+                        Text(compat.title)
+                            .font(.subheadline.weight(.semibold))
+                        Text(compat.detail)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let action = compat.recoveryAction,
+                           action != status.recoveryAction {
+                            recoveryButton(action)
+                        }
+                    }
+                    RunPanel {
                         Text("Recorded evidence").font(.headline)
                         if let last = status.latest {
                             let coverage = status.latestCoverage ?? RunCoverageSummary(record: last)
@@ -86,8 +105,25 @@ struct CaptureHealthView: View {
                     }
                 }.padding(18)
             }
-        }.frame(width: 540, height: 600)
+        }.frame(width: 540, height: 640)
         .task { bytes = await viewModel.storageBytes() }
+    }
+
+    private func compatibilitySymbol(_ status: RuntimeCompatibilityStatus) -> String {
+        switch status {
+        case .compatible: "checkmark.shield"
+        case .incompatibleJVM, .helperDamaged: "exclamationmark.triangle"
+        case .unknownJVM: "questionmark.circle"
+        case .helperUnavailable, .excluded: "minus.circle"
+        }
+    }
+
+    private func compatibilityColor(_ status: RuntimeCompatibilityStatus) -> Color {
+        switch status {
+        case .compatible: .green
+        case .incompatibleJVM, .helperDamaged: .orange
+        case .unknownJVM, .helperUnavailable, .excluded: .secondary
+        }
     }
 
     @ViewBuilder private func recoveryButton(_ action: RecoveryAction) -> some View {

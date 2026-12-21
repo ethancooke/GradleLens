@@ -317,11 +317,11 @@ public enum DeepLink {
             throw DeepLinkError.invalidParameter(name: "case", reason: "Test case key cannot be empty.")
         }
         try rejectPathInjection(caseKey, parameterName: "case")
-        let parts = caseKey.split(separator: "#", maxSplits: 2, omittingEmptySubsequences: false)
-        guard parts.count == 3, parts.allSatisfy({ !$0.isEmpty }) else {
+        let parts = caseKey.split(separator: "#", maxSplits: 3, omittingEmptySubsequences: false)
+        guard (parts.count == 3 || parts.count == 4), parts.allSatisfy({ !$0.isEmpty }) else {
             throw DeepLinkError.invalidParameter(
                 name: "case",
-                reason: "Test case key must match 'taskPath#className#testName'."
+                reason: "Test case key must match 'taskPath#suiteName#className#testName' or legacy 'taskPath#className#testName'."
             )
         }
         guard parts[0].hasPrefix(":") else {

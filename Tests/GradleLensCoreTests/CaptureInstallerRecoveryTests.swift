@@ -207,4 +207,48 @@ struct CaptureInstallerRecoveryTests {
         #expect(installer.includesProject(project.path))
         #expect(try String(contentsOf: unrelated, encoding: .utf8) == "// other tool\n")
     }
+
+    @Test("Recognized previous Groovy bootstrap digest upgrades cleanly without conflict")
+    func upgradesPreviousGroovyBootstrap() throws {
+        let (root, _, installer) = try makeTempHome()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let previousBootstrap = """
+        initscript {
+            def homeJar = new File(gradle.gradleUserHomeDir, 'gradlelens/gradlelens-collector.jar')
+            def siblingJar = initscript.sourceFile != null
+                ? new File(initscript.sourceFile.parentFile, 'gradlelens-collector.jar')
+                : null
+            def collectorJar = (siblingJar != null && siblingJar.isFile()) ? siblingJar : homeJar
+            if (collectorJar.isFile()) {
+                dependencies {
+                    classpath files(collectorJar)
+                }
+            }
+        }
+
+        def homeJar = new File(gradle.gradleUserHomeDir, 'gradlelens/gradlelens-collector.jar')
+        def siblingJar = initscript.sourceFile != null
+            ? new File(initscript.sourceFile.parentFile, 'gradlelens-collector.jar')
+            : null
+        def collectorJar = (siblingJar != null && siblingJar.isFile()) ? siblingJar : homeJar
+        if (collectorJar.isFile()) {
+            apply plugin: initscript.classLoader.loadClass('com.gradlelens.collector.GradleLensPlugin')
+        }
+
+        """
+        let initDir = installer.installURL().deletingLastPathComponent()
+        let jarDir = installer.collectorJarURL().deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: initDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: jarDir, withIntermediateDirectories: true)
+        try Data(previousBootstrap.utf8).write(to: installer.installURL())
+        try CaptureScriptInstaller.bundledCollectorJar().write(to: installer.collectorJarURL())
+
+        let before = installer.status()
+        #expect(before.installed && !before.matchesBundled && before.legacy && !before.interrupted && before.conflict == nil)
+
+        try installer.reinstall()
+        let after = installer.status()
+        #expect(after.installed && after.matchesBundled && !after.legacy && !after.interrupted && after.conflict == nil)
+    }
 }

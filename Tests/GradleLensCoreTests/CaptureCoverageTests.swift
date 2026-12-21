@@ -353,4 +353,78 @@ struct CaptureCoverageTests {
         #expect(configuredHealthy.latestCollectorVersion == "0.2.0")
         #expect(configuredHealthy.recoveryAction == nil)
     }
+
+    @Test("CaptureHealth surfaces compatible, incompatible JDK 17, unknown JVM, damaged/interrupted, and excluded states")
+    func captureHealthCompatibilityStates() {
+        let installed = CaptureInstallStatus(path: "/h/init.d/gradlelens.init.gradle", installed: true, matchesBundled: true, legacy: false, jarPath: "/h/gradlelens/gradlelens-collector.jar")
+        let interrupted = CaptureInstallStatus(path: "/h/init.d/gradlelens.init.gradle", installed: true, matchesBundled: false, legacy: false, jarPath: "/h/gradlelens/gradlelens-collector.jar", interrupted: true, conflict: "A previous helper install or update did not finish cleanly. Repair or reinstall it in Settings.")
+        let damaged = CaptureInstallStatus(path: "/h/init.d/gradlelens.init.gradle", installed: true, matchesBundled: false, legacy: false, jarPath: "/h/gradlelens/gradlelens-collector.jar", interrupted: false, conflict: "gradlelens-collector.jar differs from the bundled copy.")
+
+        func makeRecord(jdk: String?) -> BuildRecord {
+            var context = RunContext(basis: .span)
+            context.source = .automatic
+            context.schema = 2
+            context.collectorVersion = "0.5.0"
+            context.jdk = jdk
+            context.coverage = EvidenceCoverage(clientTiming: .missing, tasks: .observed, trace: .disabled)
+            return BuildRecord(
+                projectID: "p",
+                startedAt: Date(timeIntervalSince1970: 100),
+                duration: 2,
+                outcome: .succeeded,
+                requestedTasks: ["help"],
+                gradleVersion: "9.8.2",
+                context: context
+            )
+        }
+
+        let compatible = CaptureHealth(history: [makeRecord(jdk: "21.0.10")], status: installed, included: true, wrapper: nil, missing: false, review: false, issues: [])
+        #expect(compatible.compatibility.status == .compatible)
+        #expect(compatible.compatibility.observedJVM == "21.0.10")
+        #expect(compatible.compatibility.observedJVMMajor == 21)
+        #expect(compatible.compatibility.recoveryAction == nil)
+        #expect(compatible.compatibility.detail.contains("Java 21+"))
+        #expect(compatible.compatibility.detail.contains("skips capture safely"))
+
+        let incompatible = CaptureHealth(history: [makeRecord(jdk: "17.0.19")], status: installed, included: true, wrapper: nil, missing: false, review: false, issues: [])
+        #expect(incompatible.compatibility.status == .incompatibleJVM)
+        #expect(incompatible.compatibility.observedJVM == "17.0.19")
+        #expect(incompatible.compatibility.observedJVMMajor == 17)
+        #expect(incompatible.needsAttention)
+        #expect(incompatible.guidance.contains("Java 21+"))
+        #expect(incompatible.compatibility.detail.contains("org.gradle.java.home"))
+        #expect(incompatible.recoveryAction?.title == "Switch daemon JVM to Java 21+")
+        #expect(incompatible.recoveryAction?.detail.contains("org.gradle.java.home") == true)
+
+        let unknownNoRuns = CaptureHealth(history: [], status: installed, included: true, wrapper: nil, missing: false, review: false, issues: [])
+        #expect(unknownNoRuns.compatibility.status == .unknownJVM)
+        #expect(unknownNoRuns.compatibility.observedJVM == nil)
+        #expect(unknownNoRuns.compatibility.observedJVMMajor == nil)
+        #expect(unknownNoRuns.compatibility.title == "Daemon JVM unknown")
+        #expect(unknownNoRuns.compatibility.detail.contains("./gradlew --version"))
+        #expect(unknownNoRuns.compatibility.detail.contains("does not guess"))
+
+        let unknownNilJDK = CaptureHealth(history: [makeRecord(jdk: nil)], status: installed, included: true, wrapper: nil, missing: false, review: false, issues: [])
+        #expect(unknownNilJDK.compatibility.status == .unknownJVM)
+        #expect(unknownNilJDK.compatibility.observedJVM == nil)
+        #expect(unknownNilJDK.needsAttention)
+
+        let interruptedHealth = CaptureHealth(history: [], status: interrupted, included: true, wrapper: nil, missing: false, review: false, issues: [])
+        #expect(interruptedHealth.compatibility.status == .helperDamaged)
+        #expect(interruptedHealth.needsAttention)
+        #expect(interruptedHealth.compatibility.recoveryAction?.kind == .openSettings)
+        #expect(interruptedHealth.compatibility.recoveryAction?.title == "Repair helper in Settings")
+
+        let damagedHealth = CaptureHealth(history: [], status: damaged, included: true, wrapper: nil, missing: false, review: false, issues: [])
+        #expect(damagedHealth.compatibility.status == .helperDamaged)
+        #expect(damagedHealth.needsAttention)
+        #expect(damagedHealth.compatibility.recoveryAction?.kind == .openSettings)
+        #expect(damagedHealth.compatibility.recoveryAction?.title == "Review helper in Settings")
+
+        let excludedHealth = CaptureHealth(history: [makeRecord(jdk: "21.0.10")], status: installed, included: false, wrapper: nil, missing: false, review: false, issues: [])
+        #expect(excludedHealth.state == .scope)
+        #expect(excludedHealth.compatibility.status == .excluded)
+        #expect(excludedHealth.compatibility.detail.contains("excluded projects"))
+        #expect(excludedHealth.compatibility.recoveryAction?.kind == .manageProjects)
+    }
 }

@@ -9,8 +9,12 @@ final class TestExplorerModel {
     var filter: TestExplorerFilter
     var selectedCaseID: String?
 
-    init(attempts: [TestAttemptRecord], histories: [TestCaseHistory] = []) {
-        let initialState = TestExplorerState(attempts: attempts)
+    init(
+        attempts: [TestAttemptRecord],
+        histories: [TestCaseHistory] = [],
+        coverageState: EvidenceState? = nil
+    ) {
+        let initialState = TestExplorerState(attempts: attempts, coverageState: coverageState)
         let initialFilter = TestExplorerState.initialFilter(for: initialState.cases)
         self.state = initialState
         self.historiesByCaseKey = Dictionary(
@@ -22,7 +26,11 @@ final class TestExplorerModel {
     }
 
     convenience init(detail: BuildDetail, histories: [TestCaseHistory] = []) {
-        self.init(attempts: detail.report?.testExecutions ?? [], histories: histories)
+        self.init(
+            attempts: detail.report?.testExecutions ?? [],
+            histories: histories,
+            coverageState: detail.record.context.effectiveCoverage.tests
+        )
     }
 
     var filteredCases: [TestCaseSummary] {
@@ -42,8 +50,12 @@ final class TestExplorerModel {
         selectedCaseID.flatMap { historiesByCaseKey[$0] }
     }
 
-    func update(attempts: [TestAttemptRecord], histories: [TestCaseHistory] = []) {
-        let nextState = TestExplorerState(attempts: attempts)
+    func update(
+        attempts: [TestAttemptRecord],
+        histories: [TestCaseHistory] = [],
+        coverageState: EvidenceState? = nil
+    ) {
+        let nextState = TestExplorerState(attempts: attempts, coverageState: coverageState ?? state.coverageState)
         self.state = nextState
         self.historiesByCaseKey = Dictionary(
             histories.map { ($0.caseKey, $0) },
@@ -103,9 +115,10 @@ struct TestExplorerView: View {
     init(
         attempts: [TestAttemptRecord],
         histories: [TestCaseHistory] = [],
+        coverageState: EvidenceState? = nil,
         onSelectRun: ((UUID) -> Void)? = nil
     ) {
-        self.model = TestExplorerModel(attempts: attempts, histories: histories)
+        self.model = TestExplorerModel(attempts: attempts, histories: histories, coverageState: coverageState)
         self.onSelectRun = onSelectRun
     }
 
@@ -129,7 +142,11 @@ struct TestExplorerView: View {
                         .font(.headline)
                     Text(summaryHeadline)
                         .font(.callout)
-                        .foregroundStyle(model.state.failedCount > 0 ? .primary : .secondary)
+                        .foregroundStyle(
+                            model.state.failedCount > 0 || model.state.ambiguousRepeatCount > 0 || model.state.hasIncompleteCoverage
+                                ? .primary
+                                : .secondary
+                        )
                 }
                 Spacer()
                 if model.state.totalAttempts > model.state.cases.count {
@@ -143,8 +160,14 @@ struct TestExplorerView: View {
                 RunMetric("Tests", model.state.cases.count.formatted())
                 RunMetric("Failed", model.state.failedCount.formatted())
                 RunMetric("Passed on retry", model.state.passedOnRetryCount.formatted())
+                if model.state.ambiguousRepeatCount > 0 {
+                    RunMetric("Unconfirmed repeats", model.state.ambiguousRepeatCount.formatted())
+                }
                 RunMetric("Passed", model.state.passedCount.formatted())
                 RunMetric("Skipped", model.state.skippedCount.formatted())
+                if model.state.unknownCount > 0 {
+                    RunMetric("Unknown", model.state.unknownCount.formatted())
+                }
                 RunMetric("Attempts", model.state.totalAttempts.formatted())
             }
         }
@@ -152,18 +175,43 @@ struct TestExplorerView: View {
 
     private var summaryHeadline: String {
         if model.state.cases.isEmpty {
+            if model.state.coverageState == .partial {
+                return "Test capture was partial; no complete test executions were recorded for this run."
+            }
             return "No observed test executions were recorded for this run."
         }
+        var notes: [String] = []
         if model.state.failedCount > 0 {
             let label = model.state.failedCount == 1 ? "1 test failed" : "\(model.state.failedCount) tests failed"
             let moduleCount = Set(model.state.cases.filter { $0.finalOutcome == .failed }.map(\.modulePath)).count
             let moduleLabel = moduleCount == 1 ? "1 module" : "\(moduleCount) modules"
-            return "\(label) across \(moduleLabel). Filtered to failures first."
+            notes.append("\(label) across \(moduleLabel). Filtered to failures first.")
+        }
+        if model.state.ambiguousRepeatCount > 0 {
+            let label = model.state.ambiguousRepeatCount == 1
+                ? "1 test repeated without retry confirmation"
+                : "\(model.state.ambiguousRepeatCount) tests repeated without retry confirmation"
+            notes.append("\(label).")
+        }
+        if model.state.hasIncompleteCoverage {
+            if model.state.unknownCount > 0 {
+                let label = model.state.unknownCount == 1
+                    ? "1 test has an unknown outcome"
+                    : "\(model.state.unknownCount) tests have unknown outcomes"
+                notes.append("\(label).")
+            } else if model.state.coverageState == .partial {
+                notes.append("Test coverage is partial.")
+            } else if model.state.coverageState == .missing {
+                notes.append("Test coverage is incomplete.")
+            }
+        }
+        if !notes.isEmpty {
+            return notes.joined(separator: " ")
         }
         if model.state.passedOnRetryCount > 0 {
             let label = model.state.passedOnRetryCount == 1
-                ? "1 test passed on retry within this run"
-                : "\(model.state.passedOnRetryCount) tests passed on retry within this run"
+                ? "1 test passed on confirmed retry within this run"
+                : "\(model.state.passedOnRetryCount) tests passed on confirmed retry within this run"
             return "No final failures. \(label)."
         }
         return "All executed tests finished without failures."
@@ -323,7 +371,18 @@ struct TestExplorerView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        if testCase.attemptCount > 1 {
+                        if !testCase.suiteName.isEmpty && testCase.suiteName != testCase.className {
+                            Text(testCase.suiteName)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        if testCase.hasAmbiguousRepeat {
+                            Text("Repeated without retry confirmation")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        } else if testCase.attemptCount > 1 {
                             Text("\(testCase.attemptCount) attempts")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
@@ -407,6 +466,10 @@ struct TestExplorerView: View {
                 }
             }
 
+            if testCase.hasAmbiguousRepeat {
+                badgeLabel("Repeated without retry confirmation", systemImage: "exclamationmark.triangle.fill", color: .orange)
+            }
+
             Divider()
 
             Text("Attempts in this run (\(testCase.attempts.count))")
@@ -419,6 +482,15 @@ struct TestExplorerView: View {
                     if let offset = attempt.startOffset {
                         Text("+\(DurationFormat.display(offset))")
                             .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    if attempt.retryEvidence == .confirmed {
+                        Text("Confirmed retry")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    } else if attempt.retryEvidence == .ambiguous {
+                        Text("Unconfirmed repeat")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -559,12 +631,18 @@ struct TestExplorerView: View {
 
     private func caseOutcomeText(_ testCase: TestCaseSummary) -> String {
         if testCase.passedOnRetry { return "Passed on retry" }
+        if testCase.hasAmbiguousRepeat && testCase.finalOutcome != .failed {
+            return "\(testCase.finalOutcome.displayName) (repeated without retry confirmation)"
+        }
         return testCase.finalOutcome.displayName
     }
 
     private func caseOutcomeBadge(_ testCase: TestCaseSummary) -> some View {
         if testCase.passedOnRetry {
             return AnyView(badgeLabel("Passed on retry", systemImage: "arrow.clockwise.circle.fill", color: .orange))
+        }
+        if testCase.hasAmbiguousRepeat && testCase.finalOutcome != .failed {
+            return AnyView(badgeLabel("Repeated", systemImage: "exclamationmark.triangle.fill", color: .orange))
         }
         return AnyView(attemptOutcomeBadge(testCase.finalOutcome))
     }

@@ -48,6 +48,7 @@ public struct TestCaseSummary: Identifiable, Hashable, Sendable {
     public let attempts: [TestAttemptRecord]
     public let finalOutcome: TestAttemptOutcome
     public let passedOnRetry: Bool
+    public let hasAmbiguousRepeat: Bool
     public let totalDuration: TimeInterval
     public let maxAttemptDuration: TimeInterval
     public let failedAttemptCount: Int
@@ -67,8 +68,26 @@ public struct TestCaseSummary: Identifiable, Hashable, Sendable {
         }
         let first = ordered[0]
         let last = ordered[ordered.count - 1]
-        let finalOutcome = last.outcome
-        let passedOnRetry = ordered.count > 1
+        let hasConfirmedRetry = ordered.count > 1
+            && first.attempt == 1
+            && zip(ordered, ordered.dropFirst()).allSatisfy { previous, next in
+                previous.outcome == .failed && next.retryEvidence == .confirmed
+                    && next.attempt > 1 && next.attempt - 1 == previous.attempt
+            }
+        let hasAmbiguousRepeat = ordered.count > 1 && !hasConfirmedRetry
+        let finalOutcome: TestAttemptOutcome
+        if hasAmbiguousRepeat {
+            if ordered.contains(where: { $0.outcome == .failed }) {
+                finalOutcome = .failed
+            } else if ordered.contains(where: { $0.outcome == .unknown }) {
+                finalOutcome = .unknown
+            } else {
+                finalOutcome = last.outcome
+            }
+        } else {
+            finalOutcome = last.outcome
+        }
+        let passedOnRetry = hasConfirmedRetry
             && ordered.dropLast().contains(where: { $0.outcome == .failed })
             && finalOutcome == .passed
 
@@ -81,6 +100,7 @@ public struct TestCaseSummary: Identifiable, Hashable, Sendable {
         self.attempts = ordered
         self.finalOutcome = finalOutcome
         self.passedOnRetry = passedOnRetry
+        self.hasAmbiguousRepeat = hasAmbiguousRepeat
         self.totalDuration = ordered.reduce(0) { $0 + $1.duration }
         self.maxAttemptDuration = ordered.map(\.duration).max() ?? 0
         self.failedAttemptCount = ordered.reduce(0) { $0 + ($1.outcome == .failed ? 1 : 0) }
@@ -106,8 +126,8 @@ public struct TestCaseSummary: Identifiable, Hashable, Sendable {
     }
 
     public static func summarize(_ records: [TestAttemptRecord]) -> [TestCaseSummary] {
-        // Key strictly by caseKey (taskPath#className#testName) so identical
-        // method names in different modules or tasks never merge.
+        // Key strictly by caseKey (taskPath#suiteName#className#testName) so identical
+        // method names in different modules, tasks, or suites never merge.
         let grouped = Dictionary(grouping: records, by: \.caseKey)
         return grouped.values.compactMap(TestCaseSummary.init(attempts:)).sorted { lhs, rhs in
             if lhs.modulePath != rhs.modulePath { return lhs.modulePath < rhs.modulePath }
@@ -148,27 +168,33 @@ public struct TestExplorerState: Hashable, Sendable {
     public let suites: [String]
     public let failedCount: Int
     public let passedOnRetryCount: Int
+    public let ambiguousRepeatCount: Int
     public let passedCount: Int
     public let skippedCount: Int
     public let unknownCount: Int
     public let totalAttempts: Int
+    public let coverageState: EvidenceState?
 
-    public init(attempts: [TestAttemptRecord]) {
-        self.init(cases: TestCaseSummary.summarize(attempts))
+    public init(attempts: [TestAttemptRecord], coverageState: EvidenceState? = nil) {
+        self.init(cases: TestCaseSummary.summarize(attempts), coverageState: coverageState)
     }
 
-    public init(cases: [TestCaseSummary]) {
+    public init(cases: [TestCaseSummary], coverageState: EvidenceState? = nil) {
         self.cases = cases
         self.modules = Set(cases.map(\.modulePath)).sorted()
         self.suites = Set(cases.map(\.suiteName)).sorted()
         var failed = 0
         var retried = 0
+        var ambiguous = 0
         var passed = 0
         var skipped = 0
         var unknown = 0
         var attempts = 0
         for testCase in cases {
             attempts += testCase.attempts.count
+            if testCase.hasAmbiguousRepeat {
+                ambiguous += 1
+            }
             if testCase.finalOutcome == .failed {
                 failed += 1
             } else if testCase.passedOnRetry {
@@ -183,10 +209,16 @@ public struct TestExplorerState: Hashable, Sendable {
         }
         self.failedCount = failed
         self.passedOnRetryCount = retried
+        self.ambiguousRepeatCount = ambiguous
         self.passedCount = passed
         self.skippedCount = skipped
         self.unknownCount = unknown
         self.totalAttempts = attempts
+        self.coverageState = coverageState
+    }
+
+    public var hasIncompleteCoverage: Bool {
+        coverageState == .partial || coverageState == .missing || unknownCount > 0
     }
 
     public static func initialFilter(for cases: [TestCaseSummary]) -> TestExplorerFilter {

@@ -18,7 +18,7 @@ public final class GradleLensTestListener implements TestListener {
     public void beforeSuite(TestDescriptor suite) {
         try {
             collector.get().markTestTaskExecuted();
-        } catch (Exception ignored) {
+        } catch (Exception | LinkageError ignored) {
             // Never affect the build result when telemetry fails.
         }
     }
@@ -35,10 +35,10 @@ public final class GradleLensTestListener implements TestListener {
     public void afterTest(TestDescriptor descriptor, TestResult result) {
         try {
             collector.get().recordTest(taskPath, descriptor, result);
-        } catch (Exception ignored) {
+        } catch (Exception | LinkageError ignored) {
             try {
                 collector.get().markTestsPartial();
-            } catch (Exception ignoredNested) {
+            } catch (Exception | LinkageError ignoredNested) {
                 // Never affect the build result when telemetry fails.
             }
         }

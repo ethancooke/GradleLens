@@ -1,21 +1,27 @@
 initscript {
-    def homeJar = new File(gradle.gradleUserHomeDir, 'gradlelens/gradlelens-collector.jar')
-    def siblingJar = initscript.sourceFile != null
-        ? new File(initscript.sourceFile.parentFile, 'gradlelens-collector.jar')
-        : null
-    def collectorJar = (siblingJar != null && siblingJar.isFile()) ? siblingJar : homeJar
-    if (collectorJar.isFile()) {
-        dependencies {
-            classpath files(collectorJar)
+    try {
+        def homeJar = new File(gradle.gradleUserHomeDir, 'gradlelens/gradlelens-collector.jar')
+        def siblingJar = initscript.sourceFile != null
+            ? new File(initscript.sourceFile.parentFile, 'gradlelens-collector.jar')
+            : null
+        def collectorJar = (siblingJar != null && siblingJar.isFile()) ? siblingJar : homeJar
+
+        // Validate the entire pair before Gradle resolves any classes for deferred callbacks.
+        def expectedDigest = '9b866282ef3bd7b276520638280c2a3b2fcb8ad95d13474769193acfcc3474d6'
+        if (org.gradle.api.JavaVersion.current().majorVersion.toInteger() >= 21 &&
+                collectorJar.isFile() && collectorJar.canRead() && collectorJar.length() <= 1048576 &&
+                java.security.MessageDigest.getInstance('SHA-256').digest(collectorJar.bytes).encodeHex().toString() == expectedDigest) {
+            dependencies { classpath files(collectorJar) }
         }
+    } catch (Exception | LinkageError ignored) {
+        // Missing or incompatible telemetry must leave Gradle usable.
     }
 }
 
-def homeJar = new File(gradle.gradleUserHomeDir, 'gradlelens/gradlelens-collector.jar')
-def siblingJar = initscript.sourceFile != null
-    ? new File(initscript.sourceFile.parentFile, 'gradlelens-collector.jar')
-    : null
-def collectorJar = (siblingJar != null && siblingJar.isFile()) ? siblingJar : homeJar
-if (collectorJar.isFile()) {
-    apply plugin: initscript.classLoader.loadClass('com.gradlelens.collector.GradleLensPlugin')
+try {
+    if (!initscript.configurations.getByName('classpath').dependencies.empty) {
+        apply plugin: initscript.classLoader.loadClass('com.gradlelens.collector.GradleLensPlugin')
+    }
+} catch (Exception | LinkageError ignored) {
+    // The helper is optional even when this Gradle runtime cannot apply the plugin.
 }

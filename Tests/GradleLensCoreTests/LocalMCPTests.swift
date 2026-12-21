@@ -478,12 +478,14 @@ struct LocalMCPTests {
         #expect(outcomes.count == 3)
 
         let first = outcomes.first?.objectValue
+        #expect(first?["case_key"]?.stringValue == ":app:test#AuthSuite#com.example.AuthTest#rejectsExpiredToken")
         #expect(first?["task_path"]?.stringValue == ":app:test")
         #expect(first?["suite_name"]?.stringValue == "AuthSuite")
         #expect(first?["class_name"]?.stringValue == "com.example.AuthTest")
         #expect(first?["test_name"]?.stringValue == "rejectsExpiredToken")
         #expect(first?["attempt"]?.intValue == 1)
         #expect(first?["outcome"]?.stringValue == "failed")
+        #expect(first?["retry_evidence"]?.stringValue == "none")
         #expect(first?["duration_seconds"]?.doubleValue == 0.45)
         #expect(first?["failure_count"]?.intValue == 1)
 

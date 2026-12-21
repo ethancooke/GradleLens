@@ -450,6 +450,386 @@ struct PortableScanExportTests {
         #expect(optInByCategory["Private diagnostics"]?.included == false)
     }
 
+    @Test("Nested paths and credentials are redacted across single-run, comparison, preview, JSON, and reimport")
+    func redactsNestedPathsAndCredentialsEndToEnd() throws {
+        let privatePaths = [
+            "/Users/demo/My Project/PayrollMarker/secrets.txt",
+            "/builds/department/ProjectMarker/settings.gradle",
+            "/Users/demo/App (Internal)/MarkerThree/data.txt",
+            "/Volumes/Team Share/MarkerFour/a.txt",
+            #"C:\Team Share\DriveMarker\data"#,
+            #"\\share\Team (Internal)\NetworkMarker\data"#,
+            "file:///unknown/mount/Shared Data/UrlMarker",
+        ]
+        let forbidden = [
+            "PayrollMarker", "ProjectMarker", "MarkerThree", "MarkerFour",
+            "DriveMarker", "NetworkMarker", "UrlMarker",
+            "/Users/alice",
+            "/home/bob",
+            "secret-checkout",
+            "private-app",
+            "secret-tmp",
+            "fileserver",
+            "alice",
+            "bob",
+            "file://",
+            "~/dev",
+            "C:\\Users",
+            "C:/Users",
+            "ghp_",
+            "SecretToken1234567890",
+            "deploy:s3cr3t",
+            "s3cr3t",
+            "repo.internal",
+            "supersecret123",
+            "tok_secret999",
+            "internalSecretToken",
+        ]
+
+        let fakeHash = Data(repeating: 0xCD, count: 32).base64EncodedString()
+        let unsafeTraceJSON = Data("""
+        {
+          "properties": [
+            "internalFlag",
+            "internalSecretToken",
+            "/Users/alice/dev/secret-checkout",
+            "api_key=supersecret123"
+          ],
+          "scripts": [
+            {
+              "file": "/Users/alice/dev/secret-checkout/build.gradle.kts",
+              "sha256": "\(fakeHash)",
+              "markers": [
+                { "kind": "findProperty", "name": "internalFlag", "line": 3 }
+              ]
+            },
+            {
+              "file": "../secret-checkout/settings.gradle.kts",
+              "sha256": "\(fakeHash)",
+              "markers": [
+                { "kind": "findProperty", "name": "internalFlag", "line": 1 }
+              ]
+            },
+            {
+              "file": "app/build.gradle.kts",
+              "sha256": "\(fakeHash)",
+              "markers": [
+                { "kind": "findProperty", "name": "internalFlag", "line": 10 },
+                { "kind": "findProperty", "name": "ghp_SecretToken1234567890", "line": 12 },
+                { "kind": "dependsOn", "name": "/Users/alice/dev/secret-checkout:task", "line": 15 },
+                { "kind": "findProperty", "name": "api_key=supersecret123", "line": 18 }
+              ]
+            }
+          ]
+        }
+        """.utf8)
+        let unsafeTrace = try JSONDecoder().decode(BuildTrace.self, from: unsafeTraceJSON)
+
+        func makeLeakyDetail(id: UUID, startedAt: Date, duration: TimeInterval) -> BuildDetail {
+            var context = RunContext(basis: .client)
+            context.directory = "/Users/alice/dev/secret-checkout/app"
+            context.jdk = "/Library/Java/JavaVirtualMachines/alice-jdk"
+            context.flags = [
+                "configuration cache",
+                "-Ptoken=ghp_SecretToken1234567890",
+                "--init-script=/Users/alice/dev/secret-checkout/init.gradle",
+            ]
+            context.exclusions = ["exclude /home/bob/work/private-app"]
+            context.failedTasks = [":app:fail api_key=supersecret123"]
+            context.collectorVersion = ReportContract.collectorVersion
+
+            let record = BuildRecord(
+                id: id,
+                projectID: "/Users/alice/dev/my-app",
+                startedAt: startedAt,
+                duration: duration,
+                outcome: .failed,
+                requestedTasks: [
+                    ":app:compileKotlin",
+                    "file:///Users/alice/dev/secret-checkout/foo",
+                ],
+                gradleVersion: "9.0.0",
+                profilePath: "/Users/alice/dev/secret-checkout/profile.html",
+                scanPath: "/Users/alice/dev/secret-checkout/scan.json",
+                gitBranch: "feature/checkout",
+                gitCommit: "abcdef0123456789",
+                context: context
+            )
+
+            let tasks = [
+                ProfileTask(
+                    path: ":app:compileKotlin",
+                    duration: 1.1,
+                    result: .executed,
+                    startOffset: 0.1,
+                    reasons: ["Input '/Users/alice/dev/secret-checkout/src/Main.kt' changed"],
+                    changedInputs: ["api_key=supersecret123"],
+                    cacheEligibilityReason: "read /private/var/secret-tmp/cache"
+                ),
+                ProfileTask(
+                    path: "task /Users/alice/dev/secret-checkout",
+                    duration: 0.3,
+                    result: .failed,
+                    rawResult: "Authorization: Bearer tok_secret999",
+                    startOffset: 1.2,
+                    reasons: ["fetched https://deploy:s3cr3t@repo.internal/maven"],
+                    changedInputs: ["\\\\fileserver\\share\\secret-checkout"]
+                ),
+                ProfileTask(
+                    path: "task /home/bob/work/private-app",
+                    duration: 0.2,
+                    result: .executed,
+                    startOffset: 1.5
+                ),
+            ]
+
+            let tests = privatePaths.enumerated().map { index, path in
+                TestAttemptRecord(
+                    taskPath: ":app:test", suiteName: "lab.Safe", className: "lab.Safe",
+                    testName: "loads\(index) \(path)", attempt: 1, outcome: .passed, duration: 0.1
+                )
+            } + [
+                TestAttemptRecord(
+                    taskPath: ":app:test",
+                    suiteName: "com.example.OrderTest",
+                    className: "com.example.OrderTest",
+                    testName: "verifiesCheckout",
+                    attempt: 1,
+                    outcome: .passed,
+                    duration: 0.05
+                ),
+                TestAttemptRecord(
+                    taskPath: ":app:test /Users/alice/dev/secret-checkout",
+                    suiteName: "suite file:///Users/alice/dev/secret-checkout/foo",
+                    className: "com.example.Bad api_key=supersecret123",
+                    testName: "loads C:\\Users\\alice\\secret-checkout and ghp_SecretToken1234567890",
+                    attempt: 1,
+                    outcome: .failed,
+                    duration: 0.12,
+                    failureCount: 1
+                ),
+                TestAttemptRecord(
+                    taskPath: ":app:test",
+                    suiteName: "com.example.Auth /home/bob/work/private-app",
+                    className: "com.example.Auth https://deploy:s3cr3t@repo.internal/maven",
+                    testName: "sends Authorization: Bearer tok_secret999 from ~/dev/secret-checkout",
+                    attempt: 2,
+                    outcome: .failed,
+                    duration: 0.14,
+                    failureCount: 1
+                ),
+            ]
+
+            let graphs = [
+                ResolvedConfigurationGraph(
+                    configurationPath: ":app:runtimeClasspath",
+                    edges: [
+                        DependencyEdge(
+                            from: ":app",
+                            requested: "org.junit:junit:4.13.2",
+                            selected: "org.junit:junit:4.13.2",
+                            selectionReasons: ["Selected by rule"]
+                        ),
+                    ],
+                    phase: .execution
+                ),
+                ResolvedConfigurationGraph(
+                    configurationPath: ":app:cfg /Users/alice/dev/secret-checkout",
+                    edges: [
+                        DependencyEdge(
+                            from: "file:///Users/alice/dev/secret-checkout/foo",
+                            requested: "https://deploy:s3cr3t@repo.internal/maven",
+                            selected: "C:\\Users\\alice\\secret-checkout\\lib.jar",
+                            conflict: true,
+                            selectionReasons: [
+                                "api_key=supersecret123",
+                                "Authorization: Bearer tok_secret999",
+                                "from /home/bob/work/private-app",
+                            ]
+                        ),
+                    ],
+                    phase: .configuration
+                ),
+            ]
+
+            let report = ProfileReport(
+                sourcePath: "/Users/alice/dev/secret-checkout/report.json",
+                startedAt: startedAt,
+                requestedTasks: [
+                    ":app:compileKotlin",
+                    "file:///Users/alice/dev/secret-checkout/foo",
+                ],
+                summary: ProfileSummary(
+                    totalBuildTime: duration,
+                    startup: 0.1,
+                    settingsAndBuildSrc: 0.1,
+                    loadingProjects: 0.1,
+                    configuringProjects: 0.2,
+                    artifactTransforms: 0.1,
+                    taskExecution: max(0, duration - 0.6)
+                ),
+                configuration: [
+                    NamedDuration(name: "Evaluating root project", duration: 0.2),
+                    NamedDuration(name: "Evaluating /Users/alice/dev/secret-checkout", duration: 0.1),
+                ],
+                dependencyResolution: [
+                    NamedDuration(name: "https://deploy:s3cr3t@repo.internal/maven", duration: 0.2),
+                ],
+                artifactTransforms: [
+                    NamedDuration(name: "C:\\Users\\alice\\secret-checkout\\tx api_key=supersecret123", duration: 0.1),
+                ],
+                projectTotals: [
+                    NamedDuration(name: ":app", duration: 0.4),
+                    NamedDuration(name: "ghp_SecretToken1234567890 /home/bob/work/private-app", duration: 0.4),
+                ],
+                tasks: tasks,
+                declaredOutcome: .failed,
+                generator: "gradlelens /Users/alice/dev/secret-checkout",
+                trace: unsafeTrace,
+                testExecutions: tests,
+                dependencyGraphs: graphs
+            )
+
+            return BuildDetail(record: record, report: report)
+        }
+
+        let tags = [
+            "nightly",
+            "path=/Users/alice/dev/secret-checkout",
+            "ghp_SecretToken1234567890",
+            "api_key=supersecret123",
+        ]
+        let trigger = "Authorization: Bearer tok_secret999"
+        let fullSelection = PortableScanSelection(
+            includeTaskTimings: true,
+            includeTraceMetadata: true,
+            includeTestMetadata: true,
+            includeDependencyGraphs: true,
+            includeGitMetadata: true,
+            includeContextTags: true
+        )
+
+        let baseline = makeLeakyDetail(
+            id: UUID(uuidString: "10101010-2020-4030-8040-505050505050")!,
+            startedAt: Date(timeIntervalSince1970: 1_787_100_000),
+            duration: 2.5
+        )
+        let candidate = makeLeakyDetail(
+            id: UUID(uuidString: "20202020-3030-4040-8050-606060606060")!,
+            startedAt: Date(timeIntervalSince1970: 1_787_100_100),
+            duration: 3.1
+        )
+
+        let importer = PortableScanImporter()
+        let previews = [
+            try exporter.preview(run: baseline, tags: tags, trigger: trigger, selection: .defaultSanitized),
+            try exporter.preview(run: baseline, tags: tags, trigger: trigger, selection: fullSelection),
+            try exporter.preview(
+                baseline: baseline,
+                candidate: candidate,
+                baselineTags: tags,
+                candidateTags: tags,
+                baselineTrigger: trigger,
+                candidateTrigger: trigger,
+                selection: fullSelection
+            ),
+        ]
+
+        for (index, preview) in previews.enumerated() {
+            let isFull = index >= 1
+            let previewJSON = String(decoding: try PortableScanExporter.makeEncoder().encode(preview.bundle), as: UTF8.self)
+            let exportedData = try exporter.exportData(from: preview)
+            let exportedJSON = String(decoding: exportedData, as: UTF8.self)
+            let decoded = try PortableScanExporter.makeDecoder().decode(PortableScanBundle.self, from: exportedData)
+            let workspace = try importer.importData(exportedData)
+            let reimportedJSON = String(decoding: try PortableScanExporter.makeEncoder().encode(workspace.bundle), as: UTF8.self)
+
+            let surfaces = [
+                ("preview.bundle", previewJSON),
+                ("preview.redactionsApplied", preview.redactionsApplied.joined(separator: "\n")),
+                ("exportData", exportedJSON),
+                ("reimported.bundle", reimportedJSON),
+            ]
+            for (surfaceName, text) in surfaces {
+                for secret in forbidden {
+                    #expect(!text.contains(secret), "Case \(index) \(surfaceName) leaked \(secret)")
+                }
+            }
+
+            #expect(preview.redactionsApplied.contains("Private paths or sensitive patterns redacted from profile labels"))
+            #expect(preview.redactionsApplied.contains("Private paths or sensitive patterns redacted from task metadata"))
+            #expect(preview.redactionsApplied.contains("Private paths or sensitive patterns redacted from test metadata"))
+            if isFull {
+                #expect(preview.redactionsApplied.contains("Unsafe paths or sensitive names removed from trace metadata"))
+                #expect(preview.redactionsApplied.contains("Private paths or sensitive patterns redacted from dependency graphs"))
+            }
+
+            for run in decoded.runs {
+                let labels = try #require(run.report?.testExecutions).map(\.testName)
+                for index in privatePaths.indices {
+                    #expect(labels.contains("loads\(index) [REDACTED_PATH]"))
+                }
+                #expect(run.projectLabel == "my-app")
+                #expect(run.requestedTasks.contains(":app:compileKotlin"))
+                #expect(run.tags.contains("nightly"))
+                #expect(run.context.flags.contains("configuration cache"))
+                let report = try #require(run.report)
+                #expect(report.sourcePath == "")
+                #expect(report.tasks.contains(where: { $0.path == ":app:compileKotlin" }))
+                #expect(report.testExecutions?.contains(where: {
+                    $0.className == "com.example.OrderTest" && $0.testName == "verifiesCheckout"
+                }) == true)
+                if isFull {
+                    #expect(report.trace?.properties == ["internalFlag"])
+                    #expect(report.trace?.scripts.map(\.file) == ["app/build.gradle.kts"])
+                    #expect(report.trace?.scripts.first?.markers.map(\.name) == ["internalFlag"])
+                    #expect(report.dependencyGraphs?.contains(where: { graph in
+                        graph.edges.contains(where: { $0.requested == "org.junit:junit:4.13.2" })
+                    }) == true)
+                }
+            }
+
+            for detail in workspace.details {
+                #expect(detail.report?.sourcePath == "")
+                #expect(detail.record.context.directory == "")
+                #expect(detail.record.requestedTasks.contains(":app:compileKotlin"))
+                #expect(detail.report?.tasks.contains(where: { $0.path == ":app:compileKotlin" }) == true)
+                #expect(detail.report?.testExecutions?.contains(where: {
+                    $0.className == "com.example.OrderTest" && $0.testName == "verifiesCheckout"
+                }) == true)
+            }
+        }
+    }
+
+    @Test("Redactor preserves safe Gradle labels while redacting local and CI paths")
+    func preservesSafeLabelsDuringPortableRedaction() {
+        let safeLabels = [
+            ":app:compileKotlin",
+            ":checkout:test",
+            ":core",
+            ":feature:cart",
+            "com.example.OrderTest",
+            "verifiesCheckout",
+            "verifiesOrder[0]",
+            "com.squareup.okhttp3:okhttp:4.12.0",
+            "org.junit:junit:4.13.2",
+            "project :core",
+            "app/build.gradle.kts",
+            "settings.gradle",
+            "feature/checkout",
+            "shop / lab.Test",
+            "Evaluating root project",
+            "nightly",
+            "main-branch",
+            "slow-checkout",
+        ]
+        for label in safeLabels {
+            let result = DiagnosticRedactor.redactForPortableExport(label)
+            #expect(result.text == label, "Expected safe label unchanged: \(label)")
+            #expect(result.count == 0)
+        }
+    }
+
     // MARK: - Fixture helper
 
     private func makeRichBuildDetail(

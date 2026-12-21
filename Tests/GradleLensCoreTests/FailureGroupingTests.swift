@@ -114,7 +114,7 @@ struct FailureGroupingTests {
 
     @Test func classifiesTestFailuresFromLiveExecutionsAndTaskFallback() {
         let liveExecutions = [
-            // Recovered on retry (attempt 1 failed, attempt 2 passed) -> must NOT be reported.
+            // Confirmed retry pass (attempt 1 failed, attempt 2 passed with positive retry evidence) -> must NOT be reported.
             TestAttemptRecord(
                 taskPath: ":app:test",
                 suiteName: "lab.RetryTest",
@@ -131,7 +131,8 @@ struct FailureGroupingTests {
                 testName: "flaky",
                 attempt: 2,
                 outcome: .passed,
-                duration: 0.1
+                duration: 0.1,
+                retryEvidence: .confirmed
             ),
             // Persistent failure -> must be reported once.
             TestAttemptRecord(
@@ -161,7 +162,7 @@ struct FailureGroupingTests {
         let sigs = FailureClassifier.classify(detail: detail)
         #expect(sigs.count == 2)
         #expect(sigs.allSatisfy { $0.category == .testFailure })
-        #expect(sigs[0].testCaseKey == ":app:test#lab.OrderTest#verifiesOrder")
+        #expect(sigs[0].testCaseKey == ":app:test#lab.OrderTest#lab.OrderTest#verifiesOrder")
         #expect(sigs[0].title == ":app:test · OrderTest.verifiesOrder")
         #expect(sigs[1].taskPath == ":lib:testDebugUnitTest")
         #expect(sigs[1].testCaseKey == nil)

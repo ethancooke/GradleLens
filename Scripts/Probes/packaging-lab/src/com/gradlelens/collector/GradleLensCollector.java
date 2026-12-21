@@ -11,6 +11,7 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -81,7 +82,7 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
     private static final Pattern COMMIT_HEX = Pattern.compile("[a-f0-9]{40,64}");
     private static final Pattern PROP_KEY = Pattern.compile("[A-Za-z_][A-Za-z0-9_.-]{0,79}");
     private static final String PROJECTS_HEADER = "# GradleLens included projects v1";
-    private static final String COLLECTOR_VERSION = "0.5.0";
+    private static final String COLLECTOR_VERSION = "0.5.2";
     private static final int MAX_TEST_ROWS = 20_000;
     private static final int MAX_TEST_FIELD_LEN = 4_096;
     private static final int MAX_DEP_CONFIGS = 256;
@@ -188,6 +189,33 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
         testsPartial = true;
     }
 
+    private static String buildSuitePath(TestDescriptor descriptor, String className) {
+        List<String> segments = new ArrayList<>();
+        TestDescriptor current = descriptor.getParent();
+        for (int depth = 0; current != null && depth < 64; depth++) {
+            TestDescriptor parent = current.getParent();
+            if (parent == null) {
+                break;
+            }
+            String parentName = current.getName();
+            if (parentName != null && !parentName.isEmpty() && !isSyntheticSuiteName(parentName)) {
+                segments.add(parentName);
+            }
+            current = parent;
+        }
+        if (segments.isEmpty()) {
+            return className;
+        }
+        Collections.reverse(segments);
+        return String.join(" > ", segments);
+    }
+
+    private static boolean isSyntheticSuiteName(String name) {
+        return name.startsWith("Gradle Test Run")
+                || name.startsWith("Gradle Test Executor")
+                || name.startsWith("Test Run");
+    }
+
     void recordTest(String taskPath, TestDescriptor descriptor, TestResult result) {
         testTaskExecuted = true;
         if (descriptor == null || result == null || taskPath == null || taskPath.isEmpty()) {
@@ -200,9 +228,7 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
             return;
         }
         String className = descriptor.getClassName() != null ? descriptor.getClassName() : "";
-        String suite = (descriptor.getParent() != null && descriptor.getParent().getName() != null && !descriptor.getParent().getName().isEmpty())
-                ? descriptor.getParent().getName()
-                : className;
+        String suite = buildSuitePath(descriptor, className);
         if (className.length() > MAX_TEST_FIELD_LEN || suite.length() > MAX_TEST_FIELD_LEN) {
             testsPartial = true;
             return;
@@ -212,7 +238,7 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
             testsPartial = true;
             return;
         }
-        String key = taskPath + "\0" + className + "\0" + name;
+        String key = taskPath + "\0" + suite + "\0" + className + "\0" + name;
         int attempt = testAttempts.computeIfAbsent(key, k -> new AtomicInteger(0)).incrementAndGet();
         TestResult.ResultType type = result.getResultType();
         String mappedResult;
@@ -383,7 +409,7 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
                 entry.put("sha256", encoder.encodeToString(digest.digest(bytes)));
                 entry.put("markers", markers);
                 found.add(entry);
-            } catch (Exception ignored) {
+            } catch (Exception | LinkageError ignored) {
                 // Skip unreadable or non-regular script candidates.
             }
         }
@@ -486,7 +512,7 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
             row.put("cacheEligibility", cacheEligibility);
             row.put("cacheEligibilityReason", cacheEligibilityReason);
             rows.add(row);
-        } catch (Exception ignored) {
+        } catch (Exception | LinkageError ignored) {
             incomplete = true;
         }
     }
@@ -504,7 +530,7 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
                 return "";
             }
             return rootPath.relativize(dirPath).toString();
-        } catch (Exception ignored) {
+        } catch (Exception | LinkageError ignored) {
             return "";
         }
     }
@@ -579,7 +605,7 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
                         if (filtered.size() <= 128) {
                             names = new ArrayList<>(filtered);
                         }
-                    } catch (Exception ignored) {
+                    } catch (Exception | LinkageError ignored) {
                         names = null;
                     }
                 }
@@ -588,7 +614,7 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
             if (names != null) {
                 try {
                     tracedScripts = scripts(root);
-                } catch (Exception ignored) {
+                } catch (Exception | LinkageError ignored) {
                     tracedScripts = null;
                 }
             }
@@ -641,7 +667,7 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
             } finally {
                 Files.deleteIfExists(tmp);
             }
-        } catch (Exception ignored) {
+        } catch (Exception | LinkageError ignored) {
             System.err.println("GradleLens could not save this run. Check project directory permissions.");
         }
     }
@@ -652,7 +678,7 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
                 return null;
             }
             return Files.readString(file.toPath(), StandardCharsets.UTF_8).trim();
-        } catch (Exception ignored) {
+        } catch (Exception | LinkageError ignored) {
             return null;
         }
     }
