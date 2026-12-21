@@ -119,3 +119,21 @@ All 30 pairs matched on Gradle 9.7.0, 9.7.1 and 9.8.2. Six of the 60 builds deli
 Compare the `GRAPH` lines in `observed/both.log` and `observed/changed.log` in the printed lab directory. The fixture uses synthetic module identifiers. Its results cover regular module requests and version conflicts in these configurations. Other configuration types, variants and included builds still need testing.
 
 **Decision for automatic capture** — Record coverage per configuration. An absent callback cannot establish that dependencies disappeared. Never force resolution to fill that gap. The installed helper still omits graphs. The app can [identify resolution failures](GETTING_STARTED.md#inspect-a-dependency-failure) in a selected Gradle log.
+
+## Collector packaging comparison
+
+To investigate the ~4 s fresh-home cost above, [the packaging lab](../Scripts/Probes/packaging-lab/benchmark-packaging.py) compared the legacy Kotlin DSL init script (`kts`) against a 360-byte Groovy bootstrap loading a locally compiled 16 KB Java 21 collector JAR (`jar`) and a 347-byte Kotlin DSL bootstrap loading the same JAR (`ktsb`).
+
+Run on Apple Silicon, macOS 26.6.2, Gradle 9.8.2, JetBrains JDK 21.0.10 across **three independent fresh Gradle homes** per mode (`n = 3` for `first`, `store`, `failure`; `n = 15` for `warm` and `reuse`; 273 builds plus trace, git, `changedInputs` and toggle-off configuration-cache parity checks). Reproducible via `python3 Scripts/Probes/packaging-lab/benchmark-packaging.py --fresh-homes 3 --repetitions 5 --include-kts-bootstrap`.
+
+| Case | n | Off | `kts` Δ inc | `kts` Δ exc | `jar` Δ inc | `jar` Δ exc | `jar` vs `kts` (inc / exc) | `ktsb` Δ inc | `ktsb` Δ exc |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fresh home | 3 | 3510.8 | +4155.3 | +3967.1 | +252.2 | +242.0 | −3876.6 / −3725.0 | +3499.2 | +3541.4 |
+| Warm | 15 | 781.5 | +17.6 | −5.5 | +16.0 | +4.1 | −4.6 / −2.5 | +25.5 | +12.0 |
+| Store | 3 | 1175.9 | −9.5 | −5.1 | −18.3 | +27.4 | −19.0 / +43.6 | +56.9 | +91.6 |
+| Reuse | 15 | 785.9 | +12.1 | +5.0 | −7.5 | −1.5 | −27.0 / −5.6 | −7.3 | +4.2 |
+| Failure | 3 | 862.3 | −30.4 | −17.3 | −43.5 | −20.6 | −9.1 / −17.0 | −41.8 | −22.4 |
+
+Even a 347-byte Kotlin DSL bootstrap still added +3.5 s on fresh homes, showing that Kotlin DSL init-script compilation dominates the overhead. The Groovy bootstrap + local Java 21 JAR cut fresh-home cost by ~3.8 s into the `< 1 s` budget (+252 ms included, +242 ms excluded), stayed within the `< 25 ms` warm/reuse budget and preserved byte-for-byte schema v2 parity.
+
+**Decision** — Ship the minimal Groovy bootstrap (`init.d/gradlelens.init.gradle`) and offline local collector JAR (`gradlelens/gradlelens-collector.jar`), migrating recognized older `gradlelens.init.gradle.kts` installations cleanly through Settings.

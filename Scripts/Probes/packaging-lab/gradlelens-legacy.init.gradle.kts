@@ -128,8 +128,15 @@ abstract class GradleLensCollector : BuildService<GradleLensCollector.Params>, O
             val p = parameters
             val root = File(p.root.get())
             val inbox = File(root, ".gradle/gradlelens/runs")
-            val client = System.getenv("GRADLELENS_SESSION")?.takeIf { it.matches(Regex("[a-fA-F0-9-]{36}")) }
-            val session = client?.let { File(inbox, ".session-$it") }?.takeIf { it.isDirectory }
+            val rawSession = System.getenv("GRADLELENS_SESSION")?.takeIf { it.isNotEmpty() }
+            val uuidPattern = Regex("^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$")
+            val client = rawSession?.takeIf { uuidPattern.matches(it) }
+            // Never fall back to automatic capture when a launcher session was requested but missing or invalid.
+            if (rawSession != null && client == null) return
+            val session = client?.let { File(inbox, ".session-$it").toPath() }
+                ?.takeIf { Files.isDirectory(it, java.nio.file.LinkOption.NOFOLLOW_LINKS) }
+                ?.toFile()
+            if (client != null && session == null) return
             // Read at execution time so changing a checkbox also affects cached configurations.
             val home = File(p.home.get())
             if (session == null && File(home, "init.d/gradlelens.init.gradle.kts").exists()) {
@@ -171,7 +178,7 @@ abstract class GradleLensCollector : BuildService<GradleLensCollector.Params>, O
                 "flags" to p.flags.get(),
                 "branch" to ref?.removePrefix("refs/heads/"), "commit" to commit,
                 "tasks" to rows.toList()
-            )
+            ) + if (client != null) mapOf("session" to client) else emptyMap()
             val folder = Files.createDirectories(destination.toPath())
             val tmp = Files.createTempFile(folder, ".capture-", ".tmp")
             try {

@@ -151,16 +151,20 @@ struct BuildDetailView: View {
 
     private var supplementButton: some View {
         Button("Inspect log or JUnit XML…") {
-            let panel = NSOpenPanel()
-            panel.message = "Read one local log or XML file (up to 4 MB). Task, suite, class and test names may appear on screen. Nothing is saved."
-            panel.begin { response in
-                guard response == .OK, let url = panel.url else { return }
-                Task {
-                    do {
-                        supplement = try await SupportingEvidenceReader().read(url)
-                        showSupplement = true
-                    } catch { viewModel.errorMessage = error.localizedDescription }
-                }
+            openSupplement()
+        }
+    }
+
+    private func openSupplement() {
+        let panel = NSOpenPanel()
+        panel.message = "Read one local log or XML file (up to 4 MB). Task, suite, class and test names may appear on screen. Nothing is saved."
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task {
+                do {
+                    supplement = try await SupportingEvidenceReader().read(url)
+                    showSupplement = true
+                } catch { viewModel.errorMessage = error.localizedDescription }
             }
         }
     }
@@ -220,11 +224,19 @@ struct BuildDetailView: View {
     }
 
     private func sources(_ row: BuildRecord) -> some View {
-        RunPanel {
+        let coverage = RunCoverageSummary(record: row)
+        return RunPanel {
             Text("Run evidence").font(.headline)
-            if row.outcome != .failed { supplementButton }
+            if row.outcome != .failed && coverage.recoveryAction?.kind != .inspectOutput {
+                supplementButton
+            }
             if row.context.reportSource?.hasRunIdentity == true {
                 LabeledContent("Run ID", value: row.id.uuidString.lowercased()).font(.caption.monospaced())
+            }
+            LabeledContent("Report source", value: coverage.sourceLabel)
+            LabeledContent("Timing source", value: coverage.timingSourceLabel)
+            if row.context.reportSource?.isCurrentCapture == true || row.context.collectorVersion != nil {
+                LabeledContent("Collector version", value: coverage.collectorVersionLabel)
             }
             LabeledContent("Gradle", value: row.gradleVersion ?? "Unknown")
             if let jdk = row.context.jdk { LabeledContent("JDK", value: jdk) }
@@ -236,9 +248,41 @@ struct BuildDetailView: View {
                     trace.properties.map { "-P" + $0 }.joined(separator: ", "))
                 Text("Only filtered command-line names are recorded. Property values and script contents are omitted.")
                     .font(.caption).foregroundStyle(.secondary)
-            } else if row.context.reportSource?.isCurrentCapture == true {
-                Text("No script trace. To compare options and script references, enable tracing in Capture a run for both builds.")
-                    .font(.caption).foregroundStyle(.secondary)
+            }
+            DisclosureGroup("Capture coverage · \(coverage.compactSummary)") {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(coverage.items) { item in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(item.domain.rawValue)
+                                    .font(.callout.weight(.medium))
+                                Spacer()
+                                EvidenceStateBadge(state: item.state)
+                            }
+                            Text(item.note)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("\(item.domain.rawValue): \(item.state.rawValue). \(item.note)")
+                    }
+                }
+                .padding(.top, 6)
+            }
+            if let action = coverage.recoveryAction, !(row.outcome == .failed && action.kind == .inspectOutput) {
+                Divider()
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(action.detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    if !(viewModel.reviewMode && action.kind == .openSettings) {
+                        recoveryActionView(action)
+                            .fixedSize()
+                    }
+                }
             }
             if !row.context.directory.isEmpty { LabeledContent("Working directory", value: row.context.directory) }
             if let branch = row.gitBranch { LabeledContent("Branch at capture", value: branch) }
@@ -254,6 +298,21 @@ struct BuildDetailView: View {
                 } else { Text("Source removed · showing stored evidence").foregroundStyle(.secondary) }
             }
         }.textSelection(.enabled)
+    }
+
+    @ViewBuilder private func recoveryActionView(_ action: RecoveryAction) -> some View {
+        switch action.kind {
+        case .openSettings:
+            if !viewModel.reviewMode {
+                SettingsLink { Text(action.title) }.buttonStyle(.link)
+            }
+        case .manageProjects:
+            Button(action.title) { viewModel.showProjectManager = true }.buttonStyle(.link)
+        case .captureRun:
+            Button(action.title) { viewModel.showCaptureOnboarding = true }.buttonStyle(.link)
+        case .inspectOutput:
+            Button(action.title) { openSupplement() }.buttonStyle(.link)
+        }
     }
 
     @ViewBuilder private func breakdown(_ name: String, _ values: [NamedDuration]) -> some View {

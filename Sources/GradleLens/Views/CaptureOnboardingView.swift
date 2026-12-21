@@ -60,21 +60,25 @@ struct CaptureSettingsView: View {
                     Text("Helper changes are disabled in review mode. Relaunch normally to manage capture.")
                 } else if let status = viewModel.captureStatus {
                     Text(status.path).font(.caption.monospaced()).textSelection(.enabled)
-                    if status.matchesBundled || status.legacy {
-                        if status.legacy {
+                    if status.matchesBundled || status.legacy || status.interrupted {
+                        if status.interrupted {
+                            Text(status.conflict ?? "A previous helper install or update did not finish cleanly. Repair it before recording new builds.")
+                                .foregroundStyle(.orange)
+                        } else if status.legacy {
                             Text("An earlier GradleLens helper is installed. Update it before recording new builds.")
                                 .foregroundStyle(.orange)
                         } else {
                             Label("Installed helper matches this app", systemImage: "checkmark.circle")
                         }
                         HStack {
-                            Button(status.legacy ? "Update helper…" : "Reinstall helper…") {
+                            Button(status.interrupted ? "Repair helper…" : status.legacy ? "Update helper…" : "Reinstall helper…") {
                                 pending = status.legacy ? .update : .reinstall
                             }
                             Button("Move helper to Trash…") { pending = .remove }
                         }
                     } else if status.installed {
-                        Text("Unrecognized helper. Review it manually before using this version.").foregroundStyle(.orange)
+                        Text(status.conflict ?? "Unrecognized helper. Review it manually before using this version.")
+                            .foregroundStyle(.orange)
                         Button("Reveal in Finder") { WorkspaceOpener.reveal(URL(filePath: status.path)) }
                     } else {
                         Button("Install for this Gradle home…") { pending = .install }

@@ -6,7 +6,7 @@ This document defines the versioned local report contract between GradleLens cap
 
 | Stage | Components | Responsibility |
 | --- | --- | --- |
-| Producers | `gradlelens.init.gradle.kts` (schema 2), `gradlelens-run.zsh` (schema 3), legacy init script (schema 1), Gradle `--profile` HTML | Emit local files inside the project without altering tracked project files. |
+| Producers | `gradlelens.init.gradle` + `gradlelens-collector.jar` (schema 2), `gradlelens-run.zsh` (schema 3), legacy init script (schema 1), Gradle `--profile` HTML | Emit local files inside the project without altering tracked project files. |
 | Importer | `BuildIndexer`, `EventParser`, `LocalScanParser`, `ProfileReportParser` | Validate version, identity, units, bounds and redaction rules; normalize into `BuildDetail`. |
 | Storage | `BuildHistoryStore` (`builds`, `snapshots` in `history.sqlite`) | Persist run summaries, `RunContext` JSON, normalized `ProfileReport` snapshots and index stamps transactionally. |
 | Readers | `BuildComparator`, `BuildInsights`, `TrendAnalyzer`, `ProjectOverview`, `CaptureHealth`, SwiftUI views | Read normalized evidence and honor missing, disabled, partial and empty distinctions. |
@@ -31,7 +31,7 @@ Additive optional fields stay inside the current `schemaVersion` and may advance
 | Source (`ReportSource`) | Wire format | Run identity (`BuildRecord.id`) | Deduplication and joining |
 | --- | --- | --- | --- |
 | `automatic` | Schema `2` JSON in `.gradle/gradlelens/runs/scan-<id>.json` | Execution-time UUID v4 generated inside `GradleLensCollector` (`id`). Never stored in cached `BuildServiceParameters`. | Canonical primary key in `builds`. Reusing an existing `scan_path` with a different UUID is rejected. |
-| `launcher` | Schema `3` JSON in `.gradle/gradlelens/runs/scan-<session>.json` wrapping schema `2` in `events` | Nested `events.id` UUID is canonical in SQLite. The separate `GRADLELENS_SESSION` UUID only isolates the `.session-<session>` staging directory and output filename. | Same canonical UUID rule as `automatic`. Client timing joins `events` only through the private session directory, never by clock proximity. |
+| `launcher` | Schema `3` JSON in `.gradle/gradlelens/runs/scan-<session>.json` wrapping schema `2` in `events` | Nested `events.id` UUID is canonical in SQLite. The separate `GRADLELENS_SESSION` UUID isolates `.session-<session>` and is embedded in both the schema `3` envelope (`session`) and nested `events.session`. | Same canonical UUID rule as `automatic`. When `session` is present on either side, `EventParser` requires both to match; standalone schema `2` reports reject unexpected `session` fields. Pre-1.5 schema `3` reports omitting `session` on both sides remain readable. |
 | `legacyScan` | Schema `1` JSON in `build/reports/gradlelens/scan-*.json` | Assigned on import (no embedded UUID). | Deduplicated by `scan_path`. Excluded from current capture health and performance baselines. |
 | `profileHTML` | Gradle `--profile` HTML in `build/reports/profile/profile-*.html` | Assigned on import (no embedded UUID). | Deduplicated by `profile_path`. Never joined to JSON captures by timestamp proximity. |
 

@@ -14,7 +14,8 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPER = ROOT / "Sources/GradleLensCore/Resources/gradlelens.init.gradle.kts"
+HELPER = ROOT / "Sources/GradleLensCore/Resources/gradlelens.init.gradle"
+COLLECTOR_JAR = ROOT / "Sources/GradleLensCore/Resources/gradlelens-collector.jar"
 MODES = ("off", "included", "excluded")
 FLAGS = ["--offline", "--console=plain", "--warning-mode", "fail", "--parallel",
          "--max-workers=3", "--build-cache"]
@@ -34,6 +35,7 @@ def prepare(folder, mode):
         (home / "init.d").mkdir()
         shutil.copyfile(HELPER, home / "init.d" / HELPER.name)
         (home / "gradlelens").mkdir()
+        shutil.copyfile(COLLECTOR_JAR, home / "gradlelens" / COLLECTOR_JAR.name)
         scope = str(project) + "\n" if mode == "included" else ""
         (home / "gradlelens/projects-v1.txt").write_text("# GradleLens included projects v1\n" + scope)
     env = dict(os.environ, GRADLE_USER_HOME=str(home))

@@ -128,9 +128,9 @@ if grep -E 'internal-value|sensitive-test-value|apiToken|Thread.sleep' .gradle/g
     echo "Unexpected property or script content in trace" >&2
     exit 1
 fi
-mkdir -p "$lab/Direct" "$GRADLE_USER_HOME/init.d"
-cp "$helper/gradlelens.init.gradle.kts" "$GRADLE_USER_HOME/init.d/"
-mkdir -p "$GRADLE_USER_HOME/gradlelens"
+mkdir -p "$lab/Direct" "$GRADLE_USER_HOME/init.d" "$GRADLE_USER_HOME/gradlelens"
+cp "$helper/gradlelens.init.gradle" "$GRADLE_USER_HOME/init.d/"
+cp "$helper/gradlelens-collector.jar" "$GRADLE_USER_HOME/gradlelens/"
 scope="$GRADLE_USER_HOME/gradlelens/projects-v1.txt"
 printf '%s\n' '# GradleLens included projects v1' "$lab/Direct" "$lab/Concurrent" "$lab/ReadOnly" > "$scope"
 cd "$lab/Direct"

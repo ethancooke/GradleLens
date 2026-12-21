@@ -119,13 +119,14 @@ struct BuildComparatorTests {
 
 @Suite("CaptureScriptInstaller")
 struct CaptureScriptInstallerTests {
-    @Test("Bundled script is a real init script")
+    @Test("Bundled script and collector JAR are packaged offline")
     func bundled() {
         let script = CaptureScriptInstaller.bundledScript()
-        #expect(script.contains("GradleLensCollector"))
-        #expect(script.contains(".gradle/gradlelens/runs"))
-        #expect(script.contains("schemaVersion"))
+        #expect(script.contains("com.gradlelens.collector.GradleLensPlugin"))
+        #expect(script.contains("gradlelens-collector.jar"))
         #expect(!script.contains("missing from the application bundle"))
+        let jar = CaptureScriptInstaller.bundledCollectorJar()
+        #expect(CaptureScriptInstaller.looksLikeCollectorJar(jar))
     }
 
     @Test("Loads a script from an app-style Resources path without Bundle.module")

@@ -10,20 +10,47 @@ fi
 (( $# )) || { print -u2 "Usage: gradlelens-run.zsh ./gradlew [Gradle arguments]"; exit 2; }
 binary=$1
 shift
-helper="${0:A:h}/gradlelens.init.gradle.kts"
-installed="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/gradlelens.init.gradle.kts"
+helper="${0:A:h}/gradlelens.init.gradle"
+bundled_jar="${0:A:h}/gradlelens-collector.jar"
+gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+installed="$gradle_home/init.d/gradlelens.init.gradle"
+installed_jar="$gradle_home/gradlelens/gradlelens-collector.jar"
+legacy_installed="$gradle_home/init.d/gradlelens.init.gradle.kts"
 init_args=(-I "$helper")
-if [[ -f "$installed" ]]; then
-    if ! /usr/bin/cmp -s "$installed" "$helper"; then
-        print -u2 "A different GradleLens helper is installed at $installed. Review it in Settings before using the launcher."
+if [[ -e "$legacy_installed" || -L "$legacy_installed" ]]; then
+    print -u2 "An earlier GradleLens helper is installed at $legacy_installed. Update it in Settings before using the launcher."
+    exit 2
+fi
+if [[ -e "$installed" || -L "$installed" || -e "$installed_jar" || -L "$installed_jar" ]]; then
+    if [[ ! -f "$installed" || -L "$installed" || ! -f "$installed_jar" || -L "$installed_jar" ]] \
+        || ! /usr/bin/cmp -s "$installed" "$helper" \
+        || ! /usr/bin/cmp -s "$installed_jar" "$bundled_jar"; then
+        print -u2 "A different or incomplete GradleLens helper is installed in $gradle_home. Review it in Settings before using the launcher."
         exit 2
     fi
     init_args=()
 fi
 inbox="$PWD/.gradle/gradlelens/runs"
 session=$(/usr/bin/uuidgen) || exit 2
+session="${session:l}"
+[[ "$session" =~ '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$' ]] || exit 2
 folder="$inbox/.session-$session"
-(umask 077; mkdir -p "$inbox" && mkdir "$folder") || exit 2
+staging_ready=false
+cleanup() {
+    if [[ "$staging_ready" == true && -d "$folder" ]]; then
+        /bin/rm -rf "$folder" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+if (umask 077; mkdir -p "$inbox" && mkdir "$folder") 2>/dev/null; then
+    staging_ready=true
+else
+    print -u2 "GradleLens could not save this run. Check project directory permissions."
+    "$binary" "$@"
+    exit $?
+fi
 # Only serialize allowlisted options. Gradle can restore an earlier StartParameter on cache hits.
 rerun=false
 flags=()
@@ -75,11 +102,11 @@ GRADLELENS_SESSION=$session "$binary" "${init_args[@]}" "$@"
 result=$?
 integer ended=$(( EPOCHREALTIME * 1000 ))
 if [[ "$explain" == true && -f "$folder/explain" ]]; then /bin/rm "$folder/explain"; fi
-if [[ -s "$folder/events.json" ]]; then
+if [[ -f "$folder/events.json" && ! -L "$folder/events.json" && -s "$folder/events.json" ]]; then
     (
         umask 077
         {
-            printf '{"schemaVersion":3,"startMs":%d,"endMs":%d,"exitCode":%d,"rerun":%s,"flags":[%s],"workers":%s,"events":' "$started" "$ended" "$result" "$rerun" "${(j:,:)flags}" "$workers" &&
+            printf '{"schemaVersion":3,"session":"%s","startMs":%d,"endMs":%d,"exitCode":%d,"rerun":%s,"flags":[%s],"workers":%s,"events":' "$session" "$started" "$ended" "$result" "$rerun" "${(j:,:)flags}" "$workers" &&
             cat "$folder/events.json" && printf '}\n'
         } > "$folder/run.tmp" &&
         mv "$folder/run.tmp" "$inbox/scan-$session.json" &&

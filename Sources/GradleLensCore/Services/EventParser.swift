@@ -4,6 +4,7 @@ struct EventParser {
     private struct Header: Decodable { let schemaVersion: Int }
     private struct ClientHeader: Decodable { let events: Header }
     private struct Client: Decodable {
+        let session: UUID?
         let startMs, endMs: Int64
         let exitCode: Int
         let rerun: Bool
@@ -15,6 +16,7 @@ struct EventParser {
         let schemaVersion: Int
         let collectorVersion: String?
         let id: UUID
+        let session: UUID?
         let observedMs: Int64
         let outcome: BuildOutcome
         let failure, branch, commit: String?
@@ -80,6 +82,17 @@ struct EventParser {
         }
         let client = version == ReportContract.clientSchemaVersion ? try decoder.decode(Client.self, from: data) : nil
         let event = try client?.events ?? decoder.decode(Events.self, from: data)
+        if let client {
+            if client.session != nil || event.session != nil {
+                guard let clientSession = client.session,
+                      let eventSession = event.session,
+                      clientSession == eventSession else {
+                    throw GradleLensError.io("Launcher session identity mismatch.")
+                }
+            }
+        } else if event.session != nil {
+            throw GradleLensError.io("Unexpected launcher session in standalone capture report.")
+        }
         if let collectorVersion = event.collectorVersion, !ReportContract.validCollectorVersion(collectorVersion) {
             throw GradleLensError.io("Invalid collector version in capture report.")
         }

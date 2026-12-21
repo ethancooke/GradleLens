@@ -109,14 +109,15 @@ if (( ${#BUNDLES[@]} )); then
     log "Copying ${#BUNDLES[@]} resource bundle(s) into the app"
     for b in "${BUNDLES[@]}"; do
         cp -R "$b" "$APP/Contents/Resources/"
-        if [[ -f "$b/gradlelens.init.gradle.kts" ]]; then
-            cp "$b/gradlelens.init.gradle.kts" "$APP/Contents/Resources/"
+        if [[ -f "$b/gradlelens.init.gradle" ]]; then
+            cp "$b/gradlelens.init.gradle" "$APP/Contents/Resources/"
+            cp "$b/gradlelens-collector.jar" "$APP/Contents/Resources/"
             cp "$b/gradlelens-run.zsh" "$APP/Contents/Resources/"
         fi
     done
 fi
-if [[ ! -f "$APP/Contents/Resources/gradlelens.init.gradle.kts" ]]; then
-    echo "ERROR: capture script missing from $APP/Contents/Resources"
+if [[ ! -f "$APP/Contents/Resources/gradlelens.init.gradle" || ! -f "$APP/Contents/Resources/gradlelens-collector.jar" ]]; then
+    echo "ERROR: capture bootstrap or collector JAR missing from $APP/Contents/Resources"
     exit 1
 fi
 

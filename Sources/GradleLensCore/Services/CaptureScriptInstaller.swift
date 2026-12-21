@@ -1,30 +1,73 @@
-import Foundation
 import CryptoKit
+import Foundation
 
 public struct CaptureInstallStatus: Sendable, Equatable {
     public let path: String
+    public let jarPath: String
     public let installed: Bool
     public let matchesBundled: Bool
     public let legacy: Bool
+    public let interrupted: Bool
+    public let conflict: String?
 
-    public init(path: String, installed: Bool, matchesBundled: Bool, legacy: Bool = false) {
+    public init(
+        path: String,
+        installed: Bool,
+        matchesBundled: Bool,
+        legacy: Bool = false,
+        jarPath: String = "",
+        interrupted: Bool = false,
+        conflict: String? = nil
+    ) {
         self.path = path
+        self.jarPath = jarPath
         self.installed = installed
         self.matchesBundled = matchesBundled
         self.legacy = legacy
+        self.interrupted = interrupted
+        self.conflict = conflict
     }
 }
 
 public struct CaptureScriptInstaller: Sendable {
-    public static let fileName = "gradlelens.init.gradle.kts"
+    public static let fileName = "gradlelens.init.gradle"
+    public static let collectorJarFileName = "gradlelens-collector.jar"
+    public static let legacyFileName = "gradlelens.init.gradle.kts"
 
-    // Keep released digests here so an upgrade can distinguish an old build from local edits.
-    private static let releasedDigests: Set<String> = [
+    // Keep released digests here so upgrades distinguish older releases from local edits.
+    static let releasedLegacyScriptDigests: Set<String> = [
         "903e70216d6fa10d492c6d369eb9883f6226f2f6cf03a643685646f1971980b2",
         "4c88f7660008085e04722883401015151a1688fc4d9c8073d5df3b4caad9d2b2",
         "825c78487d02ba8c28016ca188b7743784f3124aa825e185883852f4c9062d63",
         "a6b98abdc887ba752be7bd41a26aa99132a01aee2dd9bd3c0f0093ef436a8cac",
+        "a74784e9b1536732228fec4c6a5844e327418072a829767a3abd1c22980d2b09",
+        "c2b74edd8caf6bf02511218d029765d33c268f47f24fd620d3d28d92ae17e6a5",
     ]
+    static let releasedBootstrapDigests: Set<String> = []
+    static let releasedJarDigests: Set<String> = []
+
+    enum FaultPoint: Sendable {
+        case afterStageJar
+        case afterSwapJar
+        case afterSwapBootstrap
+    }
+
+    private enum ArtifactState {
+        case absent
+        case matchesBundled
+        case recognizedOlder
+        case conflict(String)
+
+        var exists: Bool {
+            if case .absent = self { return false }
+            return true
+        }
+
+        var isConflict: Bool {
+            if case .conflict = self { return true }
+            return false
+        }
+    }
 
     private let homeDirectory: URL
     private let environment: [String: String]
@@ -40,35 +83,126 @@ public struct CaptureScriptInstaller: Sendable {
     public func installURL(
         environment: [String: String]? = nil
     ) -> URL {
+        gradleHomeURL(environment: environment)
+            .appendingPathComponent("init.d", isDirectory: true)
+            .appendingPathComponent(Self.fileName)
+    }
+
+    public func collectorJarURL(
+        environment: [String: String]? = nil
+    ) -> URL {
+        gradleHomeURL(environment: environment)
+            .appendingPathComponent("gradlelens", isDirectory: true)
+            .appendingPathComponent(Self.collectorJarFileName)
+    }
+
+    public func legacyInstallURL(
+        environment: [String: String]? = nil
+    ) -> URL {
+        gradleHomeURL(environment: environment)
+            .appendingPathComponent("init.d", isDirectory: true)
+            .appendingPathComponent(Self.legacyFileName)
+    }
+
+    private func gradleHomeURL(environment: [String: String]? = nil) -> URL {
         AppPaths.gradleUserHome(
             environment: environment ?? self.environment,
             homeDirectory: homeDirectory
         )
-            .appendingPathComponent("init.d", isDirectory: true)
-            .appendingPathComponent(Self.fileName)
     }
 
     public func status(
         environment: [String: String]? = nil
     ) -> CaptureInstallStatus {
-        let url = installURL(environment: environment)
-        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-        let installed = attributes != nil
-        var legacy = false
-        var matches = false
-        if attributes?[.type] as? FileAttributeType == .typeRegular,
-           let size = attributes?[.size] as? NSNumber, size.intValue <= 1_048_576,
-           let onDisk = try? Data(contentsOf: url), !onDisk.isEmpty {
-            matches = onDisk == Data(Self.bundledScript().utf8)
-            let digest = SHA256.hash(data: onDisk).map { String(format: "%02x", $0) }.joined()
-            legacy = !matches && Self.releasedDigests.contains(digest)
+        let bootstrapURL = installURL(environment: environment)
+        let jarURL = collectorJarURL(environment: environment)
+        let legacyURL = legacyInstallURL(environment: environment)
+        let bundledBootstrap = Data(Self.bundledScript().utf8)
+        let bundledJar = Self.bundledCollectorJar()
+
+        let bootstrapState = inspectArtifact(
+            at: bootstrapURL,
+            label: Self.fileName,
+            bundled: bundledBootstrap,
+            recognizedOlder: Self.releasedBootstrapDigests
+        )
+        let jarState = inspectArtifact(
+            at: jarURL,
+            label: Self.collectorJarFileName,
+            bundled: bundledJar,
+            recognizedOlder: Self.releasedJarDigests
+        )
+        let legacyState = inspectArtifact(
+            at: legacyURL,
+            label: Self.legacyFileName,
+            bundled: nil,
+            recognizedOlder: Self.releasedLegacyScriptDigests
+        )
+        let hasStagingResidue = hasLeftoverStaging(bootstrapURL: bootstrapURL, jarURL: jarURL)
+
+        let conflicts = [bootstrapState, jarState, legacyState].compactMap { state -> String? in
+            if case let .conflict(reason) = state { return reason }
+            return nil
         }
-        return CaptureInstallStatus(path: url.path, installed: installed, matchesBundled: matches, legacy: legacy)
+
+        let installed = bootstrapState.exists || jarState.exists || legacyState.exists || hasStagingResidue
+
+        if !conflicts.isEmpty {
+            let activePath = legacyState.isConflict && !bootstrapState.exists ? legacyURL.path : bootstrapURL.path
+            return CaptureInstallStatus(
+                path: activePath,
+                installed: true,
+                matchesBundled: false,
+                legacy: false,
+                jarPath: jarURL.path,
+                interrupted: hasStagingResidue,
+                conflict: conflicts.joined(separator: " ")
+            )
+        }
+
+        if case .matchesBundled = bootstrapState,
+           case .matchesBundled = jarState,
+           !legacyState.exists,
+           !hasStagingResidue {
+            return CaptureInstallStatus(
+                path: bootstrapURL.path,
+                installed: true,
+                matchesBundled: true,
+                legacy: false,
+                jarPath: jarURL.path,
+                interrupted: false,
+                conflict: nil
+            )
+        }
+
+        let isLegacy = (legacyState.exists && !legacyState.isConflict)
+            || isRecognizedOlder(bootstrapState)
+            || isRecognizedOlder(jarState)
+
+        let halfInstalled = (bootstrapState.exists != jarState.exists)
+        let interrupted = hasStagingResidue || (halfInstalled && !legacyState.exists)
+
+        let activePath = (!bootstrapState.exists && legacyState.exists) ? legacyURL.path : bootstrapURL.path
+        let note: String?
+        if interrupted {
+            note = "A previous helper install or update did not finish cleanly. Repair or reinstall it in Settings."
+        } else {
+            note = nil
+        }
+
+        return CaptureInstallStatus(
+            path: activePath,
+            installed: installed,
+            matchesBundled: false,
+            legacy: isLegacy && !interrupted,
+            jarPath: jarURL.path,
+            interrupted: interrupted,
+            conflict: note
+        )
     }
 
     public var scopeURL: URL {
-        installURL().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("gradlelens/projects-v1.txt")
+        gradleHomeURL().appendingPathComponent("gradlelens/projects-v1.txt")
     }
 
     public func includesProject(_ path: String) -> Bool {
@@ -110,36 +244,241 @@ public struct CaptureScriptInstaller: Sendable {
     public func install(
         environment: [String: String]? = nil
     ) throws {
-        let url = installURL(environment: environment)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let text = Self.bundledScript()
-        guard Self.looksLikeCaptureScript(text) else { throw GradleLensError.io("Capture resource missing. Reinstall GradleLens.") }
-        if status(environment: environment).matchesBundled { return }
-        try Data(text.utf8).write(to: url, options: .withoutOverwriting)
+        try performInstall(environment: environment, fault: nil)
+    }
+
+    func performInstall(
+        environment: [String: String]? = nil,
+        fault: FaultPoint?
+    ) throws {
+        let (bootstrapData, jarData) = try validatedBundle()
+        let current = status(environment: environment)
+        if current.matchesBundled { return }
+        if let conflict = current.conflict {
+            throw GradleLensError.io(conflict)
+        }
+        if current.installed {
+            throw GradleLensError.io(
+                "An existing GradleLens helper is already present at \(current.path). Use Update or Reinstall in Settings."
+            )
+        }
+        try transactionalInstall(
+            bootstrapData: bootstrapData,
+            jarData: jarData,
+            environment: environment,
+            fault: fault
+        )
     }
 
     public func reinstall(environment: [String: String]? = nil) throws {
-        let text = Self.bundledScript()
-        guard Self.looksLikeCaptureScript(text) else {
-            throw GradleLensError.io("Capture resource missing. Reinstall GradleLens.")
-        }
+        try performReinstall(environment: environment, fault: nil)
+    }
+
+    func performReinstall(
+        environment: [String: String]? = nil,
+        fault: FaultPoint?
+    ) throws {
+        let (bootstrapData, jarData) = try validatedBundle()
         let current = status(environment: environment)
-        guard current.matchesBundled || current.legacy else {
-            throw GradleLensError.io("Cannot replace an unrecognized helper. Check its contents in Finder.")
+        guard current.matchesBundled || current.legacy || current.interrupted else {
+            throw GradleLensError.io(
+                current.conflict ?? "Cannot replace an unrecognized helper. Check its contents in Finder."
+            )
         }
-        try Data(text.utf8).write(to: installURL(environment: environment), options: .atomic)
+        try transactionalInstall(
+            bootstrapData: bootstrapData,
+            jarData: jarData,
+            environment: environment,
+            fault: fault
+        )
     }
 
     public func uninstall(
         environment: [String: String]? = nil
     ) throws {
-        let url = installURL(environment: environment)
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
         let current = status(environment: environment)
-        guard current.matchesBundled || current.legacy else {
-            throw GradleLensError.io("The helper differs from the bundled copy. Review it in Finder.")
+        guard current.installed else { return }
+        guard current.matchesBundled || current.legacy || current.interrupted else {
+            throw GradleLensError.io(
+                current.conflict ?? "The helper differs from the bundled copy. Review it in Finder."
+            )
         }
-        _ = try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        let fm = FileManager.default
+        let bootstrapURL = installURL(environment: environment)
+        let jarURL = collectorJarURL(environment: environment)
+        let legacyURL = legacyInstallURL(environment: environment)
+        for url in [bootstrapURL, jarURL, legacyURL] {
+            if fm.fileExists(atPath: url.path) {
+                _ = try fm.trashItem(at: url, resultingItemURL: nil)
+            }
+        }
+        cleanupStaging(bootstrapURL: bootstrapURL, jarURL: jarURL)
+    }
+
+    private func validatedBundle() throws -> (Data, Data) {
+        let text = Self.bundledScript()
+        guard Self.looksLikeCaptureScript(text) else {
+            throw GradleLensError.io("Capture bootstrap resource missing. Reinstall GradleLens.")
+        }
+        let jar = Self.bundledCollectorJar()
+        guard Self.looksLikeCollectorJar(jar) else {
+            throw GradleLensError.io("Capture collector JAR resource missing. Reinstall GradleLens.")
+        }
+        return (Data(text.utf8), jar)
+    }
+
+    private func transactionalInstall(
+        bootstrapData: Data,
+        jarData: Data,
+        environment: [String: String]?,
+        fault: FaultPoint?
+    ) throws {
+        let fm = FileManager.default
+        let bootstrapURL = installURL(environment: environment)
+        let jarURL = collectorJarURL(environment: environment)
+        let legacyURL = legacyInstallURL(environment: environment)
+        try fm.createDirectory(at: bootstrapURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: jarURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        let jarStage = jarURL.appendingPathExtension("tmp")
+        let bootstrapStage = bootstrapURL.appendingPathExtension("tmp")
+        let jarBackup = jarURL.appendingPathExtension("bak")
+        let bootstrapBackup = bootstrapURL.appendingPathExtension("bak")
+        let legacyBackup = legacyURL.appendingPathExtension("bak")
+
+        // Back up any recognized files before mutating so an interrupted update rolls back cleanly.
+        let hadJar = fm.fileExists(atPath: jarURL.path)
+        let hadBootstrap = fm.fileExists(atPath: bootstrapURL.path)
+        let hadLegacy = fm.fileExists(atPath: legacyURL.path)
+
+        try? fm.removeItem(at: jarStage)
+        try? fm.removeItem(at: bootstrapStage)
+        try? fm.removeItem(at: jarBackup)
+        try? fm.removeItem(at: bootstrapBackup)
+        try? fm.removeItem(at: legacyBackup)
+
+        var swappedJar = false
+        var swappedBootstrap = false
+        var removedLegacy = false
+
+        do {
+            if hadJar { try fm.copyItem(at: jarURL, to: jarBackup) }
+            if hadBootstrap { try fm.copyItem(at: bootstrapURL, to: bootstrapBackup) }
+            if hadLegacy { try fm.copyItem(at: legacyURL, to: legacyBackup) }
+
+            try jarData.write(to: jarStage, options: .atomic)
+            if fault == .afterStageJar {
+                throw GradleLensError.io("Simulated interruption after staging collector JAR.")
+            }
+            try bootstrapData.write(to: bootstrapStage, options: .atomic)
+
+            try replaceFile(at: jarURL, with: jarStage)
+            swappedJar = true
+            if fault == .afterSwapJar {
+                throw GradleLensError.io("Simulated interruption after replacing collector JAR.")
+            }
+
+            try replaceFile(at: bootstrapURL, with: bootstrapStage)
+            swappedBootstrap = true
+            if fault == .afterSwapBootstrap {
+                throw GradleLensError.io("Simulated interruption after replacing bootstrap script.")
+            }
+
+            if hadLegacy {
+                try fm.removeItem(at: legacyURL)
+                removedLegacy = true
+            }
+
+            try? fm.removeItem(at: jarBackup)
+            try? fm.removeItem(at: bootstrapBackup)
+            try? fm.removeItem(at: legacyBackup)
+            cleanupStaging(bootstrapURL: bootstrapURL, jarURL: jarURL)
+        } catch {
+            // Roll back all mutated artifacts to their pre-update state.
+            if removedLegacy && fm.fileExists(atPath: legacyBackup.path) {
+                try? replaceFile(at: legacyURL, with: legacyBackup)
+            }
+            if swappedBootstrap {
+                if hadBootstrap && fm.fileExists(atPath: bootstrapBackup.path) {
+                    try? replaceFile(at: bootstrapURL, with: bootstrapBackup)
+                } else {
+                    try? fm.removeItem(at: bootstrapURL)
+                }
+            }
+            if swappedJar {
+                if hadJar && fm.fileExists(atPath: jarBackup.path) {
+                    try? replaceFile(at: jarURL, with: jarBackup)
+                } else {
+                    try? fm.removeItem(at: jarURL)
+                }
+            }
+            try? fm.removeItem(at: jarStage)
+            try? fm.removeItem(at: bootstrapStage)
+            try? fm.removeItem(at: jarBackup)
+            try? fm.removeItem(at: bootstrapBackup)
+            try? fm.removeItem(at: legacyBackup)
+            throw error
+        }
+    }
+
+    private func replaceFile(at destination: URL, with staged: URL) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: destination.path) {
+            _ = try fm.replaceItemAt(destination, withItemAt: staged)
+        } else {
+            try fm.moveItem(at: staged, to: destination)
+        }
+    }
+
+    private func inspectArtifact(
+        at url: URL,
+        label: String,
+        bundled: Data?,
+        recognizedOlder: Set<String>
+    ) -> ArtifactState {
+        let fm = FileManager.default
+        guard let attributes = try? fm.attributesOfItem(atPath: url.path) else {
+            return .absent
+        }
+        guard attributes[.type] as? FileAttributeType == .typeRegular else {
+            return .conflict("\(label) at \(url.path) is a symlink or directory. Review it in Finder before changing capture.")
+        }
+        guard let size = attributes[.size] as? NSNumber, size.intValue > 0, size.intValue <= 2_097_152,
+              let onDisk = try? Data(contentsOf: url), !onDisk.isEmpty else {
+            return .conflict("\(label) at \(url.path) could not be read or exceeds size bounds. Review it in Finder.")
+        }
+        if let bundled, !bundled.isEmpty, onDisk == bundled {
+            return .matchesBundled
+        }
+        let digest = SHA256.hash(data: onDisk).map { String(format: "%02x", $0) }.joined()
+        if recognizedOlder.contains(digest) {
+            return .recognizedOlder
+        }
+        return .conflict("\(label) at \(url.path) differs from GradleLens's bundled copy. Review it in Finder before replacing.")
+    }
+
+    private func isRecognizedOlder(_ state: ArtifactState) -> Bool {
+        if case .recognizedOlder = state { return true }
+        return false
+    }
+
+    private func hasLeftoverStaging(bootstrapURL: URL, jarURL: URL) -> Bool {
+        let fm = FileManager.default
+        let candidates = [
+            bootstrapURL.appendingPathExtension("tmp"),
+            bootstrapURL.appendingPathExtension("bak"),
+            jarURL.appendingPathExtension("tmp"),
+            jarURL.appendingPathExtension("bak"),
+        ]
+        return candidates.contains { fm.fileExists(atPath: $0.path) }
+    }
+
+    private func cleanupStaging(bootstrapURL: URL, jarURL: URL) {
+        let fm = FileManager.default
+        for ext in ["tmp", "bak"] {
+            try? fm.removeItem(at: bootstrapURL.appendingPathExtension(ext))
+            try? fm.removeItem(at: jarURL.appendingPathExtension(ext))
+        }
     }
 
     public static func bundledScript() -> String {
@@ -150,6 +489,16 @@ public struct CaptureScriptInstaller: Sendable {
             return text
         }
         return ""
+    }
+
+    public static func bundledCollectorJar() -> Data {
+        for scriptURL in candidateScriptURLs() {
+            let jarURL = scriptURL.deletingLastPathComponent().appendingPathComponent(Self.collectorJarFileName)
+            if let data = try? Data(contentsOf: jarURL), looksLikeCollectorJar(data) {
+                return data
+            }
+        }
+        return Data()
     }
 
     static func script(fromCandidates urls: [URL]) -> String? {
@@ -166,7 +515,7 @@ public struct CaptureScriptInstaller: Sendable {
         let bundleDir = "GradleLens_GradleLensCore.bundle"
         var urls: [URL] = []
 
-        if let resource = main.url(forResource: "gradlelens.init", withExtension: "gradle.kts") {
+        if let resource = main.url(forResource: "gradlelens.init", withExtension: "gradle") {
             urls.append(resource)
         }
         if let resourceURL = main.resourceURL {
@@ -199,13 +548,26 @@ public struct CaptureScriptInstaller: Sendable {
     }
 
     static func looksLikeCaptureScript(_ text: String) -> Bool {
-        text.contains("GradleLensCollector") && text.contains(".gradle/gradlelens/runs") && text.contains("GradleLensFinish")
+        text.contains("com.gradlelens.collector.GradleLensPlugin")
+            && text.contains("gradlelens-collector.jar")
+    }
+
+    static func looksLikeCollectorJar(_ data: Data) -> Bool {
+        // ZIP/JAR magic bytes "PK\x03\x04" and reasonable size
+        data.count >= 1024 && data.count <= 2_097_152
+            && data[0] == 0x50 && data[1] == 0x4B && data[2] == 0x03 && data[3] == 0x04
     }
 
     public static var launcherURL: URL? {
         for script in candidateScriptURLs() {
-            let launcher = script.deletingLastPathComponent().appendingPathComponent("gradlelens-run.zsh")
-            if FileManager.default.fileExists(atPath: launcher.path), scriptExists(script) { return launcher }
+            let dir = script.deletingLastPathComponent()
+            let launcher = dir.appendingPathComponent("gradlelens-run.zsh")
+            let jar = dir.appendingPathComponent(Self.collectorJarFileName)
+            if FileManager.default.fileExists(atPath: launcher.path),
+               FileManager.default.fileExists(atPath: jar.path),
+               scriptExists(script) {
+                return launcher
+            }
         }
         return nil
     }

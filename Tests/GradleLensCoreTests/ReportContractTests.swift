@@ -423,10 +423,12 @@ struct ReportContractTests {
         #expect(secondPass.failed == 0)
     }
 
-    @Test("Bundled collector embeds independent collectorVersion and keeps schema v2")
+    @Test("Bundled bootstrap and collector JAR are present and match contract packaging")
     func bundledCollectorVersion() {
         let script = CaptureScriptInstaller.bundledScript()
-        #expect(script.contains("\"schemaVersion\" to \(ReportContract.workSchemaVersion)"))
-        #expect(script.contains("\"collectorVersion\" to \"\(ReportContract.collectorVersion)\""))
+        #expect(script.contains("com.gradlelens.collector.GradleLensPlugin"))
+        #expect(script.contains("gradlelens-collector.jar"))
+        let jar = CaptureScriptInstaller.bundledCollectorJar()
+        #expect(CaptureScriptInstaller.looksLikeCollectorJar(jar))
     }
 }

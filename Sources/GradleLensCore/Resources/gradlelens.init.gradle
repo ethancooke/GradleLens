@@ -1,0 +1,21 @@
+initscript {
+    def homeJar = new File(gradle.gradleUserHomeDir, 'gradlelens/gradlelens-collector.jar')
+    def siblingJar = initscript.sourceFile != null
+        ? new File(initscript.sourceFile.parentFile, 'gradlelens-collector.jar')
+        : null
+    def collectorJar = (siblingJar != null && siblingJar.isFile()) ? siblingJar : homeJar
+    if (collectorJar.isFile()) {
+        dependencies {
+            classpath files(collectorJar)
+        }
+    }
+}
+
+def homeJar = new File(gradle.gradleUserHomeDir, 'gradlelens/gradlelens-collector.jar')
+def siblingJar = initscript.sourceFile != null
+    ? new File(initscript.sourceFile.parentFile, 'gradlelens-collector.jar')
+    : null
+def collectorJar = (siblingJar != null && siblingJar.isFile()) ? siblingJar : homeJar
+if (collectorJar.isFile()) {
+    apply plugin: initscript.classLoader.loadClass('com.gradlelens.collector.GradleLensPlugin')
+}

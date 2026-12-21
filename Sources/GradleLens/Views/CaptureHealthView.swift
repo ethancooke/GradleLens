@@ -27,9 +27,14 @@ struct CaptureHealthView: View {
                         Label(status.state.rawValue, systemImage: status.needsAttention ? "exclamationmark.triangle" : "gearshape")
                             .font(.headline)
                         Text(status.guidance).fixedSize(horizontal: false, vertical: true)
+                        if let action = status.recoveryAction {
+                            recoveryButton(action)
+                        }
                         if !viewModel.reviewMode, let helper = viewModel.captureStatus {
                             Text(helper.path).font(.caption.monospaced()).textSelection(.enabled)
-                            SettingsLink { Text("Open Settings…") }.buttonStyle(.link)
+                            if status.recoveryAction?.kind != .openSettings {
+                                SettingsLink { Text("Open Settings…") }.buttonStyle(.link)
+                            }
                         }
                         if let project = viewModel.selectedProject {
                             Text(project.rootPath).font(.caption.monospaced()).textSelection(.enabled)
@@ -38,8 +43,11 @@ struct CaptureHealthView: View {
                     RunPanel {
                         Text("Recorded evidence").font(.headline)
                         if let last = status.latest {
+                            let coverage = status.latestCoverage ?? RunCoverageSummary(record: last)
                             LabeledContent("Latest capture", value: last.startedAt.formatted())
-                            LabeledContent("Measurement", value: last.context.basis.rawValue)
+                            LabeledContent("Report source", value: coverage.sourceLabel)
+                            LabeledContent("Timing source", value: coverage.timingSourceLabel)
+                            LabeledContent("Collector version", value: coverage.collectorVersionLabel)
                             LabeledContent("Gradle / JDK", value: "\(last.gradleVersion ?? "Unknown") / \(last.context.jdk ?? "Unknown")")
                             LabeledContent("Configuration cache option", value: last.context.flags.contains("configuration cache") ? "Active" : "Unconfirmed")
                             Text("Cache reuse cannot be verified from the option alone.").font(.caption).foregroundStyle(.secondary)
@@ -47,6 +55,10 @@ struct CaptureHealthView: View {
                                 Text("The current wrapper specifies \(wrapper). Check which Gradle version the IDE uses.").foregroundStyle(.orange)
                             }
                             if last.context.partial { Text("Latest capture is incomplete or conflicting. Check the original build output.").foregroundStyle(.orange) }
+                            Divider()
+                            LabeledContent("Latest coverage", value: coverage.compactSummary)
+                                .font(.subheadline)
+                            coverageGrid(coverage)
                             LabeledContent("Latest task-only report", value: status.lastTaskReport?.startedAt.formatted() ?? "None")
                             if status.state == .configured && status.lastTaskReport == nil {
                                 Text("No task-only report yet. Run an ordinary build, then check again.").foregroundStyle(.secondary)
@@ -74,7 +86,82 @@ struct CaptureHealthView: View {
                     }
                 }.padding(18)
             }
-        }.frame(width: 540, height: 560)
+        }.frame(width: 540, height: 600)
         .task { bytes = await viewModel.storageBytes() }
+    }
+
+    @ViewBuilder private func recoveryButton(_ action: RecoveryAction) -> some View {
+        switch action.kind {
+        case .openSettings:
+            if !viewModel.reviewMode {
+                SettingsLink { Text("\(action.title)…") }.buttonStyle(.link)
+            }
+        case .manageProjects:
+            Button("\(action.title)…") {
+                dismiss()
+                viewModel.showProjectManager = true
+            }.buttonStyle(.link)
+        case .captureRun:
+            Button("\(action.title)…") {
+                dismiss()
+                viewModel.showCaptureOnboarding = true
+            }.buttonStyle(.link)
+        case .inspectOutput:
+            Text(action.detail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func coverageGrid(_ coverage: RunCoverageSummary) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 10)], alignment: .leading, spacing: 6) {
+            ForEach(coverage.items) { item in
+                HStack(spacing: 6) {
+                    Text(item.domain.rawValue)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    EvidenceStateBadge(state: item.state)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(item.domain.rawValue): \(item.state.rawValue). \(item.note)")
+            }
+        }
+    }
+}
+
+struct EvidenceStateBadge: View {
+    let state: EvidenceState
+
+    var body: some View {
+        Label(state.rawValue, systemImage: symbol)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.14), in: Capsule())
+            .foregroundStyle(color)
+            .fixedSize()
+    }
+
+    private var symbol: String {
+        switch state {
+        case .observed: "checkmark.circle.fill"
+        case .empty: "circle.dotted"
+        case .partial: "exclamationmark.triangle.fill"
+        case .disabled: "slash.circle"
+        case .missing: "minus.circle"
+        }
+    }
+
+    private var color: Color {
+        switch state {
+        case .observed: .green
+        case .empty: .teal
+        case .partial: .orange
+        case .disabled: .secondary
+        case .missing: .secondary
+        }
     }
 }

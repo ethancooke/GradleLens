@@ -31,15 +31,20 @@ public actor BuildHistoryStore {
         guard sqlite3_open_v2(path, &handle, flags, nil) == SQLITE_OK, let handle else {
             throw GradleLensError.database("Unable to open SQLite database at \(path)")
         }
+        var inTransaction = false
         do {
             sqlite3_busy_timeout(handle, 3000)
             try Self.exec(handle, "PRAGMA foreign_keys = ON;")
             try Self.exec(handle, "PRAGMA journal_mode = WAL;")
             try Self.exec(handle, "BEGIN IMMEDIATE")
+            inTransaction = true
             try Self.migrate(handle)
             try Self.exec(handle, "COMMIT")
+            inTransaction = false
         } catch {
-            try? Self.exec(handle, "ROLLBACK")
+            if inTransaction && sqlite3_get_autocommit(handle) == 0 {
+                try? Self.exec(handle, "ROLLBACK")
+            }
             sqlite3_close(handle)
             throw error
         }
@@ -143,17 +148,7 @@ public actor BuildHistoryStore {
     }
 
     public func upsertBuild(_ build: BuildRecord) throws {
-        if let scanPath = build.scanPath, let existing = try record(scanPath: scanPath) {
-            guard existing.projectID == build.projectID else { throw GradleLensError.database("Evidence already belongs to another project.") }
-            try replace(existingID: existing.id, with: build)
-            return
-        }
-        if let profilePath = build.profilePath, let existing = try record(profilePath: profilePath) {
-            guard existing.projectID == build.projectID else { throw GradleLensError.database("Evidence already belongs to another project.") }
-            try replace(existingID: existing.id, with: build)
-            return
-        }
-        try insert(build)
+        _ = try upsertBuildRecord(build)
     }
 
     public func containsProfile(path: String) throws -> Bool {
@@ -252,34 +247,29 @@ public actor BuildHistoryStore {
         let payload = try JSONEncoder().encode(detail.report)
         try Self.exec(db, "BEGIN IMMEDIATE")
         do {
-            var existing: BuildRecord?
-            if let path = row.scanPath { existing = try record(scanPath: path) }
-            if let path = row.profilePath {
-                existing = try record(profilePath: path)
-                if let existing, existing.projectID != row.projectID {
+            if let path = row.profilePath, let existing = try record(profilePath: path) {
+                guard existing.projectID == row.projectID else {
                     throw GradleLensError.database("Evidence already belongs to another project.")
                 }
-                if let existing, existing.scanPath != nil {
+                if existing.scanPath != nil {
                     let split = try prepare("UPDATE builds SET profile_path = NULL WHERE id = ?")
                     defer { sqlite3_finalize(split) }
                     bind(split, 1, existing.id.uuidString)
                     try stepDone(split)
                 }
-                existing = try record(profilePath: path)
             }
-            if let existing, row.context.reportSource?.hasRunIdentity == true, existing.id != row.id {
-                throw GradleLensError.io("Capture path reused with a different run ID.")
-            }
-            try upsertBuild(row)
+            let savedID = try upsertBuildRecord(row)
             let statement = try prepare("INSERT OR REPLACE INTO snapshots (build_id, stamp, report) VALUES (?, ?, ?)")
             defer { sqlite3_finalize(statement) }
-            bind(statement, 1, (existing?.id ?? row.id).uuidString)
+            bind(statement, 1, savedID.uuidString)
             bind(statement, 2, stamp)
             bind(statement, 3, String(decoding: payload, as: UTF8.self))
             try stepDone(statement)
             try Self.exec(db, "COMMIT")
         } catch {
-            try? Self.exec(db, "ROLLBACK")
+            if sqlite3_get_autocommit(db) == 0 {
+                try? Self.exec(db, "ROLLBACK")
+            }
             throw error
         }
     }
@@ -320,12 +310,16 @@ public actor BuildHistoryStore {
 
     private static func migrate(_ db: OpaquePointer?) throws {
         var version: OpaquePointer?
-        defer { sqlite3_finalize(version) }
-        guard sqlite3_prepare_v2(db, "PRAGMA user_version", -1, &version, nil) == SQLITE_OK,
-              sqlite3_step(version) == SQLITE_ROW, sqlite3_column_int(version, 0) <= 2 else {
+        guard sqlite3_prepare_v2(db, "PRAGMA user_version", -1, &version, nil) == SQLITE_OK else {
+            sqlite3_finalize(version)
+            throw GradleLensError.database(Self.errorMessage(from: db))
+        }
+        let stepStatus = sqlite3_step(version)
+        let currentVersion = stepStatus == SQLITE_ROW ? sqlite3_column_int(version, 0) : -1
+        sqlite3_finalize(version)
+        guard stepStatus == SQLITE_ROW, currentVersion >= 0, currentVersion <= 2 else {
             throw GradleLensError.database("Unsupported history version. Open it with a newer GradleLens.")
         }
-        sqlite3_reset(version)
         try exec(
             db,
             """
@@ -369,6 +363,39 @@ public actor BuildHistoryStore {
             PRAGMA user_version = 2;
             """)
         try exec(db, "CREATE UNIQUE INDEX IF NOT EXISTS builds_scan_path ON builds(scan_path) WHERE scan_path IS NOT NULL;")
+    }
+
+    @discardableResult
+    private func upsertBuildRecord(_ build: BuildRecord) throws -> UUID {
+        if let scanPath = build.scanPath, let existing = try record(scanPath: scanPath) {
+            guard existing.projectID == build.projectID else {
+                throw GradleLensError.database("Evidence already belongs to another project.")
+            }
+            if build.context.reportSource?.hasRunIdentity == true, existing.id != build.id {
+                throw GradleLensError.io("Capture path reused with a different run ID.")
+            }
+            try replace(existingID: existing.id, with: build)
+            return existing.id
+        }
+        if let profilePath = build.profilePath, let existing = try record(profilePath: profilePath) {
+            guard existing.projectID == build.projectID else {
+                throw GradleLensError.database("Evidence already belongs to another project.")
+            }
+            if build.context.reportSource?.hasRunIdentity == true, existing.id != build.id {
+                throw GradleLensError.io("Capture path reused with a different run ID.")
+            }
+            try replace(existingID: existing.id, with: build)
+            return existing.id
+        }
+        if build.context.reportSource?.hasRunIdentity == true, let existing = try self.build(id: build.id) {
+            guard existing.projectID == build.projectID else {
+                throw GradleLensError.database("Evidence already belongs to another project.")
+            }
+            try replace(existingID: existing.id, with: build)
+            return existing.id
+        }
+        try insert(build)
+        return build.id
     }
 
     private func firstBuild(where clause: String, path: String) throws -> BuildRecord? {
@@ -450,7 +477,7 @@ public actor BuildHistoryStore {
         var statement: OpaquePointer?
         defer { sqlite3_finalize(statement) }
         guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table));", -1, &statement, nil) == SQLITE_OK else {
-            return
+            throw GradleLensError.database(Self.errorMessage(from: db))
         }
         var exists = false
         while sqlite3_step(statement) == SQLITE_ROW {
