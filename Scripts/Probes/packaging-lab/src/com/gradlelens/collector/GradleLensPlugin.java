@@ -7,6 +7,7 @@ import java.util.regex.Pattern;
 import javax.inject.Inject;
 import org.gradle.StartParameter;
 import org.gradle.api.Plugin;
+import org.gradle.api.Project;
 import org.gradle.api.configuration.BuildFeatures;
 import org.gradle.api.flow.FlowProviders;
 import org.gradle.api.flow.FlowScope;
@@ -14,6 +15,8 @@ import org.gradle.api.invocation.Gradle;
 import org.gradle.api.model.ObjectFactory;
 import org.gradle.api.provider.Property;
 import org.gradle.api.provider.Provider;
+import org.gradle.api.services.BuildServiceRegistration;
+import org.gradle.api.tasks.testing.Test;
 import org.gradle.build.event.BuildEventsListenerRegistry;
 
 public abstract class GradleLensPlugin implements Plugin<Gradle> {
@@ -85,10 +88,25 @@ public abstract class GradleLensPlugin implements Plugin<Gradle> {
                 }
         );
         registry.onTaskCompletion(collector);
+        gradle.getLifecycle().beforeProject(GradleLensPlugin::registerTestListeners);
         flow.always(GradleLensFinish.class, spec -> {
             GradleLensFinish.Params params = spec.getParameters();
             params.getResult().set(providers.getBuildWorkResult());
             params.getReceiver().set(collector.map(c -> c));
+        });
+    }
+
+    private static void registerTestListeners(Project project) {
+        BuildServiceRegistration<?, ?> registration =
+                project.getGradle().getSharedServices().getRegistrations().findByName("gradleLensCollector");
+        if (registration == null) {
+            return;
+        }
+        @SuppressWarnings("unchecked")
+        Provider<GradleLensCollector> service = (Provider<GradleLensCollector>) registration.getService();
+        project.getTasks().withType(Test.class).configureEach(task -> {
+            task.usesService(service);
+            task.addTestListener(new GradleLensTestListener(task.getPath(), service));
         });
     }
 }

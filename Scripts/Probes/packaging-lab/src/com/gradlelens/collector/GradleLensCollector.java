@@ -19,7 +19,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -29,6 +31,8 @@ import org.gradle.api.provider.ListProperty;
 import org.gradle.api.provider.Property;
 import org.gradle.api.services.BuildService;
 import org.gradle.api.services.BuildServiceParameters;
+import org.gradle.api.tasks.testing.TestDescriptor;
+import org.gradle.api.tasks.testing.TestResult;
 import org.gradle.tooling.events.FinishEvent;
 import org.gradle.tooling.events.OperationCompletionListener;
 import org.gradle.tooling.events.task.TaskExecutionResult;
@@ -72,15 +76,88 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
     private static final Pattern COMMIT_HEX = Pattern.compile("[a-f0-9]{40,64}");
     private static final Pattern PROP_KEY = Pattern.compile("[A-Za-z_][A-Za-z0-9_.-]{0,79}");
     private static final String PROJECTS_HEADER = "# GradleLens included projects v1";
-    private static final String COLLECTOR_VERSION = "0.3.0";
+    private static final String COLLECTOR_VERSION = "0.4.0";
+    private static final int MAX_TEST_ROWS = 20_000;
+    private static final int MAX_TEST_FIELD_LEN = 4_096;
 
     // Configuration cache replays parameters. Identity and timestamps must be runtime observations.
     private final String id = UUID.randomUUID().toString();
     private final ConcurrentLinkedQueue<Map<String, Object>> rows = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<Map<String, Object>> testRows = new ConcurrentLinkedQueue<>();
+    private final ConcurrentHashMap<String, AtomicInteger> testAttempts = new ConcurrentHashMap<>();
+    private final AtomicInteger testRowCount = new AtomicInteger(0);
     private volatile String outcome = "unknown";
     private volatile String failure = null;
     private volatile boolean scriptFailed = false;
     private volatile boolean incomplete = false;
+    private volatile boolean testTaskExecuted = false;
+    private volatile boolean testsPartial = false;
+
+    void markTestTaskExecuted() {
+        testTaskExecuted = true;
+    }
+
+    void markTestsPartial() {
+        testsPartial = true;
+    }
+
+    void recordTest(String taskPath, TestDescriptor descriptor, TestResult result) {
+        testTaskExecuted = true;
+        if (descriptor == null || result == null || taskPath == null || taskPath.isEmpty()) {
+            testsPartial = true;
+            return;
+        }
+        String name = descriptor.getName();
+        if (name == null || name.isEmpty() || taskPath.length() > MAX_TEST_FIELD_LEN || name.length() > MAX_TEST_FIELD_LEN) {
+            testsPartial = true;
+            return;
+        }
+        String className = descriptor.getClassName() != null ? descriptor.getClassName() : "";
+        String suite = (descriptor.getParent() != null && descriptor.getParent().getName() != null && !descriptor.getParent().getName().isEmpty())
+                ? descriptor.getParent().getName()
+                : className;
+        if (className.length() > MAX_TEST_FIELD_LEN || suite.length() > MAX_TEST_FIELD_LEN) {
+            testsPartial = true;
+            return;
+        }
+        int count = testRowCount.incrementAndGet();
+        if (count > MAX_TEST_ROWS) {
+            testsPartial = true;
+            return;
+        }
+        String key = taskPath + "\0" + className + "\0" + name;
+        int attempt = testAttempts.computeIfAbsent(key, k -> new AtomicInteger(0)).incrementAndGet();
+        TestResult.ResultType type = result.getResultType();
+        String mappedResult;
+        if (type == TestResult.ResultType.SUCCESS) {
+            mappedResult = "passed";
+        } else if (type == TestResult.ResultType.FAILURE) {
+            mappedResult = "failed";
+        } else if (type == TestResult.ResultType.SKIPPED) {
+            mappedResult = "skipped";
+        } else {
+            mappedResult = "unknown";
+        }
+        long startMs = result.getStartTime();
+        long endMs = result.getEndTime();
+        if (endMs < startMs) {
+            endMs = startMs;
+        }
+        int failures = result.getFailures() != null ? result.getFailures().size() : 0;
+
+        // Only structured metadata is recorded; assertion bodies, stack traces, and streams stay excluded.
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("task", taskPath);
+        row.put("suite", suite);
+        row.put("className", className);
+        row.put("name", name);
+        row.put("attempt", attempt);
+        row.put("result", mappedResult);
+        row.put("startMs", startMs);
+        row.put("endMs", endMs);
+        row.put("failures", failures);
+        testRows.add(row);
+    }
 
     @Override
     public void accept(BuildWorkResult result) {
@@ -448,6 +525,13 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
             payload.put("branch", ref != null ? ref.substring("refs/heads/".length()) : null);
             payload.put("commit", commit);
             payload.put("tasks", new ArrayList<>(rows));
+            List<Map<String, Object>> testsPayload = (testTaskExecuted || !testRows.isEmpty())
+                    ? new ArrayList<>(testRows)
+                    : null;
+            payload.put("tests", testsPayload);
+            if (testsPartial) {
+                payload.put("testsPartial", true);
+            }
             if (session != null && client != null) {
                 payload.put("session", client);
             }

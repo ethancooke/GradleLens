@@ -20,8 +20,8 @@ Report format, collector releases, index normalization and SQLite DDL evolve ind
 | Track | Location | Current value | When to change |
 | --- | --- | --- | --- |
 | Report schema | JSON `schemaVersion` (`ReportContract`) | `1` (legacy), `2` (automatic work), `3` (launcher envelope wrapping `2`) | Breaking wire changes or new top-level envelopes. Unsupported versions are rejected visibly as import issues. |
-| Collector release | JSON optional `collectorVersion` (`ReportContract.collectorVersion`) | `"0.3.0"` | Any collector bugfix, packaging change or additive optional field. Must remain a short semver token (`<= 32` chars). |
-| Normalization stamp | `BuildIndexer` snapshot stamp prefix (`ReportContract.indexStampVersion`) | `4` | When the importer derives different normalized `RunContext` or `ProfileReport` fields from the same raw file. Triggers safe in-place reimport while keeping deleted-source snapshots intact. |
+| Collector release | JSON optional `collectorVersion` (`ReportContract.collectorVersion`) | `"0.4.0"` | Any collector bugfix, packaging change or additive optional field. Must remain a short semver token (`<= 32` chars). |
+| Normalization stamp | `BuildIndexer` snapshot stamp prefix (`ReportContract.indexStampVersion`) | `5` | When the importer derives different normalized `RunContext` or `ProfileReport` fields from the same raw file. Triggers safe in-place reimport while keeping deleted-source snapshots intact. |
 | SQLite user version | `PRAGMA user_version` in `BuildHistoryStore` | `2` | Only when SQLite table DDL or row migration changes. |
 
 Additive optional fields stay inside the current `schemaVersion` and may advance `collectorVersion`. Pre-1.3 schema v2 and v3 reports omit `collectorVersion`; they decode cleanly with `collectorVersion == nil`.
@@ -84,7 +84,7 @@ GradleLens separates absent data from measured empty data across every evidence 
 | `tasks` | `observed`, `empty` (failed or dry-run with 0 tasks), or `partial` (listener error, non-dry-run success with 0 tasks or conflicting failed task) | `observed`, `empty` (failed or dry-run with 0 tasks), or `partial` (listener error, non-dry-run success with 0 tasks or conflicting failed task) | `observed` or `empty` | `observed` or `empty` |
 | `trace` | `disabled` | `disabled` without `--explain`; `observed`, `empty` or `partial` when trace fields are present | `missing` | `missing` |
 | `configuration` | `missing` | `missing` | `missing` | `observed` if phase/project timings present, else `missing` |
-| `tests` | `missing` | `missing` | `missing` | `missing` |
+| `tests` | `observed` (live `TestListener` attempts), `empty` (test task ran with 0 cases), `partial` (capped/error) or `missing` (no test task ran, including up-to-date/restored) | `observed`, `empty`, `partial` or `missing` | `missing` | `missing` |
 | `dependencies` | `missing` | `missing` | `missing` | `missing` |
 
 ## Privacy boundaries

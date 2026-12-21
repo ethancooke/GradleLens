@@ -44,6 +44,14 @@ struct BuildDetailView: View {
                                 }
                                 taskList(report)
                             }
+                            if let testExecutions = report.testExecutions, !testExecutions.isEmpty {
+                                TestExplorerView(
+                                    attempts: testExecutions,
+                                    onSelectRun: { runID in
+                                        Task { await viewModel.selectBuild(runID) }
+                                    }
+                                )
+                            }
                             if !report.configuration.isEmpty {
                                 ConfigurationAttributionView(
                                     report: ConfigurationAttributionParser.fromProfileReport(report)

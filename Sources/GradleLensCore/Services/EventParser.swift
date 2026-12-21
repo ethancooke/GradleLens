@@ -27,6 +27,19 @@ struct EventParser {
         let projectProperties: [String]?
         let scripts: [BuildTrace.Script]?
         let tasks: [Row]
+        let tests: [TestRow]?
+        let testsPartial: Bool?
+    }
+    private struct TestRow: Decodable {
+        let task: String
+        let suite: String?
+        let className: String?
+        let name: String
+        let attempt: Int
+        let result: String
+        let startMs: Int64
+        let endMs: Int64
+        let failures: Int
     }
     private struct Row: Decodable {
         let path: String
@@ -109,6 +122,16 @@ struct EventParser {
               Set(event.tasks.map(\.path)).count == event.tasks.count else {
             throw GradleLensError.io("Invalid task times, duplicate identities or inconsistent run bounds.")
         }
+        if let testRows = event.tests {
+            guard testRows.count <= 20_000,
+                  testRows.allSatisfy({
+                      !$0.task.isEmpty && !$0.name.isEmpty && $0.attempt >= 1
+                          && $0.startMs >= 0 && $0.endMs < 32_503_680_000_000
+                          && $0.startMs <= $0.endMs && $0.failures >= 0
+                  }) else {
+                throw GradleLensError.io("Invalid test execution records in capture report.")
+            }
+        }
         let tasks = event.tasks.map { row in
             let eligibility: CacheEligibility?
             let eligibilityReason: String?
@@ -178,10 +201,49 @@ struct EventParser {
         } else {
             traceCoverage = .disabled
         }
+        let testExecutions: [TestAttemptRecord]? = event.tests?.map { row in
+            let outcome: TestAttemptOutcome
+            switch row.result.lowercased() {
+            case "passed", "success": outcome = .passed
+            case "failed", "failure": outcome = .failed
+            case "skipped": outcome = .skipped
+            default: outcome = .unknown
+            }
+            let className = row.className ?? ""
+            let suiteName = (row.suite?.isEmpty == false ? row.suite : nil) ?? className
+            let duration = Double(row.endMs - row.startMs) / 1000
+            let startOffset: TimeInterval? = row.startMs > 0 ? Double(row.startMs - start) / 1000 : nil
+            return TestAttemptRecord(
+                taskPath: row.task,
+                suiteName: suiteName,
+                className: className,
+                testName: row.name,
+                attempt: row.attempt,
+                outcome: outcome,
+                duration: duration,
+                startOffset: startOffset,
+                failureCount: row.failures
+            )
+        }
+        let testsCoverage: EvidenceState
+        if let testExecutions {
+            if event.partial || event.testsPartial == true {
+                testsCoverage = .partial
+            } else if testExecutions.isEmpty {
+                testsCoverage = .empty
+            } else {
+                testsCoverage = .observed
+            }
+        } else if event.testsPartial == true {
+            testsCoverage = .partial
+        } else {
+            testsCoverage = .missing
+        }
         context.coverage = EvidenceCoverage(
             clientTiming: clientCoverage,
             tasks: taskCoverage,
-            trace: traceCoverage
+            trace: traceCoverage,
+            tests: testsCoverage
         )
         let record = BuildRecord(
             id: event.id, projectID: project, startedAt: Date(timeIntervalSince1970: Double(start) / 1000),
@@ -196,7 +258,8 @@ struct EventParser {
                                     taskExecution: 0, available: []),
             configuration: [], dependencyResolution: [], artifactTransforms: [], projectTotals: [],
             tasks: tasks, declaredOutcome: outcome,
-            trace: trace
+            trace: trace,
+            testExecutions: testExecutions
         )
         return BuildDetail(record: record, report: report)
     }

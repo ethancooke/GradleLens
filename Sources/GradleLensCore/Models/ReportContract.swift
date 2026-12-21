@@ -9,8 +9,8 @@ public enum ReportContract {
         workSchemaVersion,
         clientSchemaVersion,
     ]
-    public static let collectorVersion = "0.3.0"
-    public static let indexStampVersion = 4
+    public static let collectorVersion = "0.4.0"
+    public static let indexStampVersion = 5
 
     public static func validCollectorVersion(_ value: String) -> Bool {
         value.count <= 32

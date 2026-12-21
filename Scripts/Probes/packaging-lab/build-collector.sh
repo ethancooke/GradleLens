@@ -38,7 +38,8 @@ else
 fi
 
 CP=""
-for jar_file in "$GRADLE_LIB"/*.jar; do
+for jar_file in "$GRADLE_LIB"/*.jar "$GRADLE_LIB"/plugins/*.jar; do
+  [[ -f "$jar_file" ]] || continue
   if [[ -z "$CP" ]]; then
     CP="$jar_file"
   else
