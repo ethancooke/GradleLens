@@ -24,11 +24,30 @@ struct BuildDetailView: View {
                         if let change = viewModel.recentChange, change.canCompareDuration, change.hasTaskEvidence {
                             highlights(change)
                         }
+                        if let accounting = ElapsedAccounting.analyze(detail: detail) {
+                            ElapsedAccountingView(accounting: accounting)
+                        }
+                        if detail.record.context.reportSource?.isCurrentCapture == true {
+                            ConfigurationCacheView(diagnosis: ConfigurationCacheDiagnosis.from(record: detail.record))
+                        }
                         if let report = detail.report {
                             if !report.tasks.isEmpty {
                                 summary(report)
                                 RunPanel { TimelineView(tasks: report.tasks) { inspected = $0 } }
+                                if report.hasStartOffsets {
+                                    ParallelismView(
+                                        profile: ConcurrencyProfile(
+                                            tasks: report.tasks,
+                                            graph: ParallelismAnalysis.incompleteGraph(from: report.trace, tasks: report.tasks)
+                                        )
+                                    )
+                                }
                                 taskList(report)
+                            }
+                            if !report.configuration.isEmpty {
+                                ConfigurationAttributionView(
+                                    report: ConfigurationAttributionParser.fromProfileReport(report)
+                                )
                             }
                             if !report.summary.phases.isEmpty {
                                 RunPanel {

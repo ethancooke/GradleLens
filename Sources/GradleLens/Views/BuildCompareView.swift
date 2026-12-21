@@ -45,6 +45,15 @@ struct BuildCompareView: View {
                     EnvironmentDiffView(
                         comparison: EnvironmentComparator().compare(baseline: diff.baseline, candidate: diff.candidate)
                     )
+                    if diff.baseline.context.reportSource?.isCurrentCapture == true
+                        || diff.candidate.context.reportSource?.isCurrentCapture == true {
+                        let baselineCC = ConfigurationCacheDiagnosis.from(record: diff.baseline)
+                        let candidateCC = ConfigurationCacheDiagnosis.from(record: diff.candidate)
+                        ConfigurationCacheView(
+                            diagnosis: candidateCC,
+                            comparison: ConfigurationCacheSequenceComparison(baseline: baselineCC, candidate: candidateCC)
+                        )
+                    }
                     if diff.hasTaskEvidence {
                         if !diff.cacheFlips.isEmpty {
                             reuseChanges(diff)
