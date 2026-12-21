@@ -47,8 +47,12 @@ struct BuildInsightsView: View {
                           systemImage: "arrow.triangle.branch")
                 }.buttonStyle(.link)
             }
-            TraceFindingsView(findings: insights.traceFindings, project: run.projectID,
-                              reference: insights.representative == nil ? "the previous match" : "the run nearest the median")
+            TraceFindingsView(
+                findings: insights.traceFindings,
+                project: run.projectID,
+                reference: insights.representative == nil ? "the previous match" : "the run nearest the median",
+                reuseByTask: reuseMap(insights.findings)
+            )
             if let change {
                 Divider()
                 ElapsedChangeView(change: change,
@@ -72,6 +76,24 @@ struct BuildInsightsView: View {
                             }.buttonStyle(.link).font(.body.monospaced().weight(.medium))
                         } else {
                             Text(finding.title).fontWeight(.medium)
+                        }
+                        if finding.kind == .reran, let prev = finding.previousOutcome, let curr = finding.currentOutcome {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text("\(prev.displayName) → \(curr.displayName)")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(.quaternary, in: Capsule())
+                                    .fixedSize()
+                                Text(finding.reasons.isEmpty ? "No execution reason reported" : finding.reasons.joined(separator: ", "))
+                                    .font(.callout)
+                                    .foregroundStyle(finding.reasons.isEmpty ? Color.secondary : Color.primary)
+                            }
+                            if !finding.changedInputs.isEmpty {
+                                Label("Gradle-reported input: \(finding.changedInputs.joined(separator: ", "))",
+                                      systemImage: "checkmark.circle")
+                                    .font(.callout).textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         Text(finding.evidence).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
@@ -131,6 +153,17 @@ struct BuildInsightsView: View {
             return insights.sustained ? "3 consecutive slow matches · Latest +\(extra)" : "\(extra) slower than usual"
         }
         return insights.median == nil ? "Building a baseline" : "No slowdown detected"
+    }
+
+    private func reuseMap(_ findings: [BuildFinding]) -> [String: ReuseExplanation] {
+        Dictionary(findings.compactMap { finding in
+            guard finding.kind == .reran,
+                  let task = finding.task,
+                  let prev = finding.previousOutcome,
+                  let curr = finding.currentOutcome else { return nil }
+            return (task, ReuseExplanation(previousOutcome: prev, currentOutcome: curr,
+                                           reasons: finding.reasons, changedInputs: finding.changedInputs))
+        }, uniquingKeysWith: { first, _ in first })
     }
 
     private func icon(_ kind: BuildFinding.Kind) -> String {

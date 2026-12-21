@@ -69,6 +69,21 @@ public struct BuildTrace: Hashable, Codable, Sendable {
 
 public struct TraceFinding: Hashable, Sendable {
     public enum Kind: Hashable, Sendable { case supplied, omitted, input, script, addedRule, removedRule }
+
+    public enum Role: String, Hashable, Sendable {
+        case reportedInput = "Gradle-reported task input"
+        case coincidingOption = "Coinciding command-line option"
+        case buildScript = "Build script change"
+    }
+
+    public enum Attribution: Hashable, Sendable {
+        case reportedTaskInput
+        case coincidingNotReported
+        case coincidingMatchesReportedInputName
+        case coincidingInputNamesUnavailable
+        case scriptChange
+    }
+
     public let kind: Kind
     public let name: String
     public let explanation: String
@@ -76,10 +91,70 @@ public struct TraceFinding: Hashable, Sendable {
     public var line: Int?
     public var tasks: [String] = []
     public internal(set) var frequency: String?
+    public internal(set) var attribution: Attribution
+
+    public var role: Role {
+        switch kind {
+        case .input: .reportedInput
+        case .supplied, .omitted: .coincidingOption
+        case .script, .addedRule, .removedRule: .buildScript
+        }
+    }
+
+    public var isReportedByGradle: Bool { kind == .input }
+
+    public var attributionSummary: String {
+        switch attribution {
+        case .reportedTaskInput:
+            "Directly reported by Gradle as a changed task input."
+        case .coincidingNotReported:
+            "Not reported by Gradle as a changed input for any task. Coinciding with a slowdown does not by itself prove why a task lost reuse."
+        case .coincidingMatchesReportedInputName:
+            "Same name as a Gradle-reported task input, though the trace alone does not confirm the command-line option was its source."
+        case .coincidingInputNamesUnavailable:
+            "Coincides with this comparison. Task input names were not recorded for this run, so GradleLens cannot verify whether this option changed a task input."
+        case .scriptChange:
+            "Build script contents or ordering rule changed between compared runs."
+        }
+    }
+
+    public init(
+        kind: Kind,
+        name: String,
+        explanation: String,
+        script: BuildTrace.Script? = nil,
+        line: Int? = nil,
+        tasks: [String] = [],
+        frequency: String? = nil,
+        attribution: Attribution? = nil
+    ) {
+        self.kind = kind
+        self.name = name
+        self.explanation = explanation
+        self.script = script
+        self.line = line
+        self.tasks = tasks
+        self.frequency = frequency
+        if let attribution {
+            self.attribution = attribution
+        } else {
+            switch kind {
+            case .input: self.attribution = .reportedTaskInput
+            case .supplied, .omitted: self.attribution = .coincidingInputNamesUnavailable
+            case .script, .addedRule, .removedRule: self.attribution = .scriptChange
+            }
+        }
+    }
 
     public static func compare(_ baseline: BuildDetail?, _ current: BuildDetail) -> [Self] {
         let trace = current.report?.trace
         let old = baseline?.record.projectID == current.record.projectID ? baseline?.report?.trace : nil
+        let currentTasks = current.report?.tasks ?? []
+        let hasInputMetadata = currentTasks.contains { $0.changedInputs != nil }
+        var inputs: [String: Set<String>] = [:]
+        for task in currentTasks {
+            for name in task.changedInputs ?? [] { inputs[name, default: []].insert(task.path) }
+        }
         var findings: [Self] = []
         func location(_ key: String, in snapshot: BuildTrace?) -> (BuildTrace.Script?, Int?) {
             for script in snapshot?.scripts ?? [] {
@@ -104,8 +179,16 @@ public struct TraceFinding: Hashable, Sendable {
                         text += " · Nearby \(rule.kind)(\(rule.name)) at line \(rule.line)"
                     }
                 }
+                let optionAttribution: Attribution
+                if inputs[name] != nil {
+                    optionAttribution = .coincidingMatchesReportedInputName
+                } else if hasInputMetadata {
+                    optionAttribution = .coincidingNotReported
+                } else {
+                    optionAttribution = .coincidingInputNamesUnavailable
+                }
                 findings.append(Self(kind: added ? .supplied : .omitted, name: "-P" + name, explanation: text,
-                                     script: script, line: line))
+                                     script: script, line: line, attribution: optionAttribution))
             }
             for file in trace.scripts {
                 guard let before = old.scripts.first(where: { $0.file == file.file }), before.sha256 != file.sha256 else { continue }
@@ -122,18 +205,16 @@ public struct TraceFinding: Hashable, Sendable {
                             findings.append(Self(kind: added ? .addedRule : .removedRule,
                                 name: "\(added ? "Added" : "Removed") \(marker.kind)(\(marker.name))",
                                 explanation: "Text match in \(source.file) at line \(marker.line)",
-                                script: source, line: marker.line))
+                                script: source, line: marker.line, attribution: .scriptChange))
                         }
                     }
                 }
                 if findings.count == start {
-                    findings.append(Self(kind: .script, name: file.file, explanation: "File contents changed. No specific rule change identified."))
+                    findings.append(Self(kind: .script, name: file.file,
+                                         explanation: "File contents changed. No specific rule change identified.",
+                                         attribution: .scriptChange))
                 }
             }
-        }
-        var inputs: [String: Set<String>] = [:]
-        for task in current.report?.tasks ?? [] {
-            for name in task.changedInputs ?? [] { inputs[name, default: []].insert(task.path) }
         }
         for name in inputs.keys.sorted() {
             let paths = inputs[name, default: []].sorted()
@@ -142,7 +223,8 @@ public struct TraceFinding: Hashable, Sendable {
             if paths.count > 3 { text += " and \(paths.count - 3) more" }
             if let script, let line { text += " · Same name at \(script.file) line \(line)" }
             findings.append(Self(kind: .input, name: "Gradle reported a change to input “\(name)”",
-                                 explanation: text, script: script, line: line, tasks: paths))
+                                 explanation: text, script: script, line: line, tasks: paths,
+                                 attribution: .reportedTaskInput))
         }
         return findings
     }

@@ -9,6 +9,10 @@ public struct BuildFinding: Sendable, Hashable {
     public let title: String
     public let evidence: String
     public var task: String?
+    public var previousOutcome: TaskResult?
+    public var currentOutcome: TaskResult?
+    public var reasons: [String] = []
+    public var changedInputs: [String] = []
 }
 
 public struct BuildInsights: Sendable {
@@ -70,8 +74,8 @@ public struct BuildInsights: Sendable {
         let metrics = TrendDashboard.measurements(current)
         result.reuse = metrics[.reuse]
         let prior = try result.baseline.map(load)
-        result.findings = diagnose(current, metrics: metrics, prior: prior)
         let reference = result.representative.flatMap { typical in prior.first { $0.record.id == typical.id } } ?? prior.first
+        result.findings = diagnose(current, metrics: metrics, prior: prior, reference: reference)
         result.traceFindings = TraceFinding.compare(reference, current)
         if result.slow, let reference {
             var recent = [BuildTrace]()
@@ -96,7 +100,7 @@ public struct BuildInsights: Sendable {
     }
 
     private static func diagnose(_ current: BuildDetail, metrics: [TrendMetric: Double],
-                                 prior: [BuildDetail]) -> [BuildFinding] {
+                                 prior: [BuildDetail], reference: BuildDetail? = nil) -> [BuildFinding] {
         guard let tasks = current.report?.tasks, !tasks.isEmpty, !prior.isEmpty,
               Set(tasks.map(\.path)).count == tasks.count else { return [] }
         let reports = prior.compactMap(\.report).filter {
@@ -104,23 +108,48 @@ public struct BuildInsights: Sendable {
         }
         guard !reports.isEmpty else { return [] }
         let history = Dictionary(grouping: reports.flatMap(\.tasks), by: \.path)
+        let referenceTasks = Dictionary(uniqueKeysWithValues: (reference?.report?.tasks ?? []).map { ($0.path, $0) })
         var changes: [(Double, BuildFinding)] = []
         var hotspots: [(Double, BuildFinding)] = []
+        var reranFindings: [BuildFinding] = []
         let fullHistory = reports.count == prior.count
         for task in tasks where task.result == .executed {
             let old = history[task.path] ?? []
-            let reason = task.reasons.first(where: { $0 != "Other execution reason" }).map { " · " + $0 } ?? ""
+            let specificReasons = task.reasons.filter { $0 != "Other execution reason" && !$0.isEmpty }
+            let reason = specificReasons.first.map { " · " + $0 } ?? ""
             let seconds = DurationFormat.display(task.duration)
             if old.isEmpty, fullHistory, prior.count >= 5, task.duration >= 0.5 {
                 changes.append((task.duration, BuildFinding(kind: .newTask, title: task.path,
-                    evidence: "\(seconds) · Absent from \(prior.count) earlier matches\(reason)", task: task.path)))
+                    evidence: "\(seconds) · Absent from \(prior.count) earlier matches\(reason)", task: task.path,
+                    reasons: task.reasons)))
                 continue
             }
             let reused = old.filter { $0.result == .fromCache || $0.result == .upToDate }.count
             if reused > old.count / 2 {
-                changes.append((task.duration, BuildFinding(kind: .reran, title: task.path,
-                    evidence: "Executed in \(seconds) · Reused outputs in \(reused) of \(old.count) earlier observations\(reason)",
-                    task: task.path)))
+                let upToDateCount = old.filter { $0.result == .upToDate }.count
+                let fromCacheCount = old.filter { $0.result == .fromCache }.count
+                let refResult = referenceTasks[task.path]?.result
+                let previousOutcome: TaskResult
+                if refResult == .upToDate || refResult == .fromCache {
+                    previousOutcome = refResult!
+                } else {
+                    previousOutcome = fromCacheCount > upToDateCount ? .fromCache : .upToDate
+                }
+                let reportedInputs = (task.changedInputs ?? []).filter { !$0.isEmpty }
+                let nonEmptyReasons = task.reasons.filter { !$0.isEmpty }
+                let reasonText = !nonEmptyReasons.isEmpty ? nonEmptyReasons.joined(separator: ", ") : "No execution reason reported"
+                let inputText = reportedInputs.isEmpty
+                    ? (task.changedInputs == nil ? " · No specific changed input recorded" : " · No specific changed input reported")
+                    : " · Reported input: \(reportedInputs.joined(separator: ", "))"
+                let finding = BuildFinding(kind: .reran, title: task.path,
+                    evidence: "\(previousOutcome.displayName) → \(task.result.displayName) · \(reasonText)\(inputText) · Executed in \(seconds) · Reused outputs in \(reused) of \(old.count) earlier observations",
+                    task: task.path,
+                    previousOutcome: previousOutcome,
+                    currentOutcome: task.result,
+                    reasons: nonEmptyReasons,
+                    changedInputs: reportedInputs)
+                changes.append((task.duration, finding))
+                reranFindings.append(finding)
                 continue
             }
             let durations = old.filter { $0.result == .executed }.map(\.duration).sorted()
@@ -128,7 +157,7 @@ public struct BuildInsights: Sendable {
             if task.duration - median >= max(0.25, median * 0.2) {
                 changes.append((task.duration - median, BuildFinding(kind: .slowerTask, title: task.path,
                     evidence: "Slower execution · \(seconds) vs median \(DurationFormat.display(median)) across \(durations.count) earlier executions\(reason)",
-                    task: task.path)))
+                    task: task.path, reasons: task.reasons)))
             } else if median >= 0.5, durations.count * 4 >= prior.count * 3 {
                 hotspots.append((median, BuildFinding(kind: .hotspot, title: task.path,
                     evidence: "Frequent work · Executed in \(durations.count) of \(prior.count) earlier matches · Median \(DurationFormat.display(median))",
@@ -146,8 +175,21 @@ public struct BuildInsights: Sendable {
             guard let now = metrics[key], values.count >= 5, let median = TrendAnalyzer().median(values) else { continue }
             let dropped = key == .reuse
             if dropped ? median - now >= 15 : now - median >= max(0.25, median * 0.2) {
+                var detail = "\(key.display(now)) · Median \(key.display(median)) across \(values.count) matches. \(key.explanation)"
+                let reportedInputs = Array(Set(reranFindings.flatMap(\.changedInputs))).sorted()
+                let reranReasons = Array(Set(reranFindings.flatMap(\.reasons))).sorted()
+                if key == .reuse {
+                    if !reportedInputs.isEmpty {
+                        let affected = reranFindings.filter { !$0.changedInputs.isEmpty }.map(\.title).sorted()
+                        detail += " Gradle reported changed inputs (\(reportedInputs.joined(separator: ", "))) on \(affected.joined(separator: ", "))."
+                    } else if !reranFindings.isEmpty {
+                        detail += " No specific changed input was reported by Gradle."
+                    }
+                }
                 result.append(BuildFinding(kind: kind, title: key.rawValue + (dropped ? " fell" : " increased"),
-                    evidence: "\(key.display(now)) · Median \(key.display(median)) across \(values.count) matches. \(key.explanation)"))
+                    evidence: detail,
+                    reasons: key == .reuse ? reranReasons : [],
+                    changedInputs: key == .reuse ? reportedInputs : []))
             }
         }
         func overlap(_ values: [TrendMetric: Double]) -> Double? {

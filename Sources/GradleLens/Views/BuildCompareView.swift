@@ -17,7 +17,12 @@ struct BuildCompareView: View {
                         Button("Done") { viewModel.clearComparison() }.keyboardShortcut(.cancelAction)
                     }
                     verdict(diff)
-                    TraceFindingsView(findings: diff.traceFindings, project: diff.candidate.projectID, reference: "run A")
+                    TraceFindingsView(
+                        findings: diff.traceFindings,
+                        project: diff.candidate.projectID,
+                        reference: "run A",
+                        reuseByTask: reuseMap(diff)
+                    )
                     if let change = diff.elapsedChange, abs(change.delta) >= 0.001 {
                         RunPanel {
                             ElapsedChangeView(change: change, related: [], viewModel: viewModel)
@@ -32,6 +37,9 @@ struct BuildCompareView: View {
                         VStack { side("A", diff.baseline); side("B", diff.candidate) }
                     }
                     if diff.hasTaskEvidence {
+                        if !diff.cacheFlips.isEmpty {
+                            reuseChanges(diff)
+                        }
                         taskChanges(diff)
                         observed("Observed only in B", diff.appeared)
                         observed("Observed only in A", diff.disappeared)
@@ -102,6 +110,68 @@ struct BuildCompareView: View {
         }
     }
 
+    private func reuseMap(_ diff: BuildComparison) -> [String: ReuseExplanation] {
+        Dictionary(diff.cacheFlips.compactMap { flip in
+            flip.reuseExplanation.map { (flip.path, $0) }
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private func reuseChanges(_ diff: BuildComparison) -> some View {
+        let coincidingOptions = diff.traceFindings.filter { $0.attribution == .coincidingNotReported }
+        return RunPanel {
+            Label("Reuse changes · \(diff.cacheFlips.count)", systemImage: "arrow.triangle.2.circlepath").font(.headline)
+            Text("Previous and current task outcomes beside Gradle's reported execution reason.")
+                .font(.callout).foregroundStyle(.secondary)
+            LazyVStack(alignment: .leading, spacing: 10) {
+                ForEach(diff.cacheFlips) { flip in
+                    if let explanation = flip.reuseExplanation {
+                        Divider()
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(flip.path).font(.body.monospaced()).textSelection(.enabled)
+                                Spacer()
+                                if let delta = flip.durationDelta {
+                                    Text(DurationFormat.signed(delta)).monospacedDigit().bold()
+                                }
+                            }
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(explanation.transitionLabel)
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                    .background(.quaternary, in: Capsule())
+                                    .fixedSize()
+                                Text(explanation.reasonSummary)
+                                    .font(.callout)
+                                    .foregroundStyle(explanation.reasons.isEmpty ? Color.secondary : Color.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if !explanation.changedInputs.isEmpty {
+                                Label("Gradle-reported input: \(explanation.changedInputs.joined(separator: ", "))",
+                                      systemImage: "checkmark.circle")
+                                    .font(.callout)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            } else {
+                                Text("No specific changed input reported by Gradle.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            if !explanation.baselineReasons.isEmpty && explanation.baselineReasons != explanation.reasons {
+                                Text("Previous run (A) · \(explanation.baselineReasons.joined(separator: ", "))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            if !coincidingOptions.isEmpty {
+                let names = coincidingOptions.map(\.name).joined(separator: ", ")
+                Text("Note: \(names) appeared in this comparison but was not reported by Gradle as a changed input for these tasks. See Coinciding command-line options above.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
     private func taskChanges(_ diff: BuildComparison) -> some View {
         let rows = diff.sharedTaskDeltas.filter {
             (includeUnchanged || $0.baselineResult != $0.candidateResult || abs($0.durationDelta ?? 0) >= 0.0005)
@@ -126,7 +196,15 @@ struct BuildCompareView: View {
                     }
                     Text("A   \(task.baselineResult?.displayName ?? "—")  \(DurationFormat.display(task.baselineDuration ?? 0))    →    B   \(task.candidateResult?.displayName ?? "—")  \(DurationFormat.display(task.candidateDuration ?? 0))")
                         .font(.callout.monospacedDigit())
-                    if !task.reasons.isEmpty { Text("B · \(task.reasons.joined(separator: ", "))").foregroundStyle(.secondary) }
+                    if !task.reasons.isEmpty {
+                        Text("B · \(task.reasons.joined(separator: ", "))").foregroundStyle(.secondary)
+                    } else if task.cacheFlipped {
+                        Text("B · No execution reason reported by Gradle").foregroundStyle(.secondary)
+                    }
+                    if !task.changedInputs.isEmpty {
+                        Label("Gradle-reported input: \(task.changedInputs.joined(separator: ", "))", systemImage: "checkmark.circle")
+                            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
                 }
             }
         }

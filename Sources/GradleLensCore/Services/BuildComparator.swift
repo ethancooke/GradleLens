@@ -15,6 +15,62 @@ public struct PhaseDelta: Sendable, Hashable, Identifiable {
     public var delta: TimeInterval { candidate - baseline }
 }
 
+public struct ReuseExplanation: Sendable, Hashable {
+    public let previousOutcome: TaskResult
+    public let currentOutcome: TaskResult
+    public let reasons: [String]
+    public let changedInputs: [String]
+    public let baselineReasons: [String]
+
+    public init(
+        previousOutcome: TaskResult,
+        currentOutcome: TaskResult,
+        reasons: [String],
+        changedInputs: [String],
+        baselineReasons: [String] = []
+    ) {
+        self.previousOutcome = previousOutcome
+        self.currentOutcome = currentOutcome
+        self.reasons = reasons
+        self.changedInputs = changedInputs
+        self.baselineReasons = baselineReasons
+    }
+
+    public var transitionLabel: String {
+        "\(previousOutcome.displayName) → \(currentOutcome.displayName)"
+    }
+
+    public var isReuseLoss: Bool {
+        let reused: Set<TaskResult> = [.fromCache, .upToDate]
+        return reused.contains(previousOutcome) && currentOutcome == .executed
+    }
+
+    public var reasonSummary: String {
+        let specific = reasons.filter { !$0.isEmpty }
+        if !specific.isEmpty {
+            return specific.joined(separator: ", ")
+        }
+        return "No execution reason reported by Gradle"
+    }
+
+    public var inputSummary: String {
+        if !changedInputs.isEmpty {
+            return "Gradle reported changed inputs: \(changedInputs.joined(separator: ", "))"
+        }
+        return "No specific changed input reported"
+    }
+
+    public var summary: String {
+        if !changedInputs.isEmpty {
+            return "\(transitionLabel) · \(reasonSummary) · \(inputSummary)"
+        }
+        if !reasons.isEmpty {
+            return "\(transitionLabel) · \(reasonSummary)"
+        }
+        return "\(transitionLabel) · No execution reason or changed input reported by Gradle"
+    }
+}
+
 public struct TaskDelta: Sendable, Hashable, Identifiable {
     public var id: String { path }
     public let path: String
@@ -23,6 +79,8 @@ public struct TaskDelta: Sendable, Hashable, Identifiable {
     public let baselineResult: TaskResult?
     public let candidateResult: TaskResult?
     public var reasons: [String] = []
+    public var baselineReasons: [String] = []
+    public var changedInputs: [String] = []
 
     public init(
         path: String,
@@ -48,6 +106,17 @@ public struct TaskDelta: Sendable, Hashable, Identifiable {
         let cacheLike: Set<TaskResult> = [.fromCache, .upToDate]
         return cacheLike.contains(baselineResult) != cacheLike.contains(candidateResult)
             || (baselineResult == .fromCache) != (candidateResult == .fromCache)
+    }
+
+    public var reuseExplanation: ReuseExplanation? {
+        guard cacheFlipped, let baselineResult, let candidateResult else { return nil }
+        return ReuseExplanation(
+            previousOutcome: baselineResult,
+            currentOutcome: candidateResult,
+            reasons: reasons,
+            changedInputs: changedInputs,
+            baselineReasons: baselineReasons
+        )
     }
 }
 
@@ -115,6 +184,8 @@ public struct BuildComparator: Sendable {
                 candidateResult: right.result
             )
             delta.reasons = right.reasons
+            delta.baselineReasons = left.reasons
+            delta.changedInputs = right.changedInputs ?? []
             return delta
         }
         .sorted { abs($0.durationDelta ?? 0) > abs($1.durationDelta ?? 0) }
