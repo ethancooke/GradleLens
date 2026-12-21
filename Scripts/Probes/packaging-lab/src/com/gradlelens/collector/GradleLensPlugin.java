@@ -15,6 +15,7 @@ import org.gradle.api.invocation.Gradle;
 import org.gradle.api.model.ObjectFactory;
 import org.gradle.api.provider.Property;
 import org.gradle.api.provider.Provider;
+import org.gradle.api.provider.ProviderFactory;
 import org.gradle.api.services.BuildServiceRegistration;
 import org.gradle.api.tasks.testing.Test;
 import org.gradle.build.event.BuildEventsListenerRegistry;
@@ -27,6 +28,7 @@ public abstract class GradleLensPlugin implements Plugin<Gradle> {
     private final FlowScope flow;
     private final FlowProviders providers;
     private final BuildFeatures features;
+    private final ProviderFactory providerFactory;
 
     @Inject
     public GradleLensPlugin(
@@ -34,13 +36,15 @@ public abstract class GradleLensPlugin implements Plugin<Gradle> {
             BuildEventsListenerRegistry registry,
             FlowScope flow,
             FlowProviders providers,
-            BuildFeatures features
+            BuildFeatures features,
+            ProviderFactory providerFactory
     ) {
         this.objects = objects;
         this.registry = registry;
         this.flow = flow;
         this.providers = providers;
         this.features = features;
+        this.providerFactory = providerFactory;
     }
 
     @Override
@@ -61,6 +65,7 @@ public abstract class GradleLensPlugin implements Plugin<Gradle> {
         }
         boolean ccActive = Boolean.TRUE.equals(features.getConfigurationCache().getActive().getOrElse(false));
         boolean buildCacheEnabled = start.isBuildCacheEnabled();
+        boolean captureDeps = "1".equals(providerFactory.environmentVariable("GRADLELENS_CAPTURE_DEPS").getOrNull());
         List<String> flags = new ArrayList<>();
         if (ccActive) {
             flags.add("configuration cache");
@@ -85,10 +90,21 @@ public abstract class GradleLensPlugin implements Plugin<Gradle> {
                     params.getFlags().set(flags);
                     params.getBuildCacheEnabled().set(buildCacheEnabled);
                     params.getConfigurationCacheActive().set(ccActive);
+                    params.getDependencyCaptureEnabled().set(captureDeps);
                 }
         );
         registry.onTaskCompletion(collector);
         gradle.getLifecycle().beforeProject(GradleLensPlugin::registerTestListeners);
+        if (captureDeps) {
+            gradle.projectsEvaluated(g -> {
+                try {
+                    collector.get().markConfigurationComplete();
+                } catch (Exception ignored) {
+                    // Never affect the build result when telemetry fails.
+                }
+            });
+            gradle.getLifecycle().beforeProject(GradleLensPlugin::registerDependencyObservers);
+        }
         flow.always(GradleLensFinish.class, spec -> {
             GradleLensFinish.Params params = spec.getParameters();
             params.getResult().set(providers.getBuildWorkResult());
@@ -108,5 +124,18 @@ public abstract class GradleLensPlugin implements Plugin<Gradle> {
             task.usesService(service);
             task.addTestListener(new GradleLensTestListener(task.getPath(), service));
         });
+    }
+
+    private static void registerDependencyObservers(Project project) {
+        BuildServiceRegistration<?, ?> registration =
+                project.getGradle().getSharedServices().getRegistrations().findByName("gradleLensCollector");
+        if (registration == null) {
+            return;
+        }
+        @SuppressWarnings("unchecked")
+        Provider<GradleLensCollector> service = (Provider<GradleLensCollector>) registration.getService();
+        project.getConfigurations().configureEach(configuration ->
+                configuration.getIncoming().afterResolve(new GradleLensDependencyObserver(service))
+        );
     }
 }

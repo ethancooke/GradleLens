@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "coverage": "Observed",
+  "events": [
+    {
+      "id": "req-1",
+      "repositoryUrl": "https://repo.maven.apache.org/maven2/org/example/core/1.2.0/core-1.2.0.pom",
+      "kind": "metadata",
+      "outcome": "succeeded",
+      "duration": 0.14,
+      "transferBytes": 4096,
+      "httpStatus": 200,
+      "configurationPath": ":app:compileClasspath"
+    },
+    {
+      "id": "req-2",
+      "repositoryUrl": "https://repo.maven.apache.org/maven2/org/example/core/1.2.0/core-1.2.0.jar",
+      "kind": "artifact",
+      "outcome": "succeeded",
+      "duration": 0.62,
+      "transferBytes": 262144,
+      "httpStatus": 200,
+      "configurationPath": ":app:compileClasspath"
+    },
+    {
+      "id": "req-3",
+      "repositoryUrl": "https://dl.google.com/dl/android/maven2/androidx/core/core-ktx/1.15.0/core-ktx-1.15.0.pom",
+      "kind": "metadata",
+      "outcome": "succeeded",
+      "duration": 0.11,
+      "transferBytes": 2048,
+      "httpStatus": 200,
+      "configurationPath": ":app:runtimeClasspath"
+    },
+    {
+      "id": "req-4",
+      "repositoryUrl": "https://dl.google.com/dl/android/maven2/androidx/core/core-ktx/1.15.0/core-ktx-1.15.0.aar",
+      "kind": "artifact",
+      "outcome": "succeeded",
+      "duration": 0.38,
+      "transferBytes": 131072,
+      "httpStatus": 200,
+      "configurationPath": ":app:runtimeClasspath"
+    },
+    {
+      "id": "req-5",
+      "repositoryUrl": "https://buildbot:TOP_SECRET_PASS@artifactory.corp.internal:8443/artifactory/libs-release/com/acme/lib.jar?apiKey=QUERY_KEY_999",
+      "kind": "artifact",
+      "outcome": "timeout",
+      "duration": 5.0,
+      "configurationPath": ":app:runtimeClasspath"
+    },
+    {
+      "id": "req-6",
+      "repositoryUrl": "https://buildbot:TOP_SECRET_PASS@artifactory.corp.internal:8443/artifactory/libs-release/com/acme/lib.jar?apiKey=QUERY_KEY_999",
+      "kind": "artifact",
+      "outcome": "serverError",
+      "duration": 1.25,
+      "transferBytes": 512,
+      "httpStatus": 503,
+      "configurationPath": ":app:runtimeClasspath"
+    }
+  ]
+}

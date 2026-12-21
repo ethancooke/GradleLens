@@ -52,6 +52,17 @@ struct BuildDetailView: View {
                                     }
                                 )
                             }
+                            if let dependencyGraphs = report.dependencyGraphs {
+                                DependencyExplorerView(
+                                    graphs: dependencyGraphs,
+                                    coverage: detail.record.context.effectiveCoverage.dependencies
+                                )
+                            }
+                            if !report.dependencyResolution.isEmpty {
+                                ResolutionProfileView(
+                                    profile: ResolutionProfileParser.from(profileReport: report)
+                                )
+                            }
                             if !report.configuration.isEmpty {
                                 ConfigurationAttributionView(
                                     report: ConfigurationAttributionParser.fromProfileReport(report)

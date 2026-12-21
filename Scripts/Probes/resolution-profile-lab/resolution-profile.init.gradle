@@ -1,0 +1,115 @@
+import groovy.json.JsonOutput
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+if (gradle.parent != null) {
+    return
+}
+
+AtomicBoolean projectsEvaluated = new AtomicBoolean(false)
+AtomicLong projectsStartNs = new AtomicLong(-1L)
+AtomicLong projectsEndNs = new AtomicLong(-1L)
+AtomicLong firstTaskStartNs = new AtomicLong(-1L)
+AtomicLong lastTaskEndNs = new AtomicLong(-1L)
+
+Map<String, Long> resolveStartNs = new ConcurrentHashMap<>()
+Map<String, String> resolvePhase = new ConcurrentHashMap<>()
+List<Map<String, Object>> entries = Collections.synchronizedList(new ArrayList<>())
+
+String outputPath = gradle.startParameter.projectProperties.get('probeOutput')
+
+Closure<Void> writeReport = { ->
+    if (outputPath == null || outputPath.isEmpty()) {
+        return null
+    }
+    long pStart = projectsStartNs.get()
+    long pEnd = projectsEndNs.get()
+    Long configNs = (pStart >= 0L && pEnd >= pStart) ? (pEnd - pStart) : null
+
+    long tStart = firstTaskStartNs.get()
+    long tEnd = lastTaskEndNs.get()
+    Long taskNs = (tStart >= 0L && tEnd >= tStart) ? (tEnd - tStart) : null
+
+    List<Map<String, Object>> snapshot
+    synchronized (entries) {
+        snapshot = new ArrayList<>(entries)
+    }
+    snapshot.sort { a, b -> Long.compare((long) b.durationNs, (long) a.durationNs) }
+
+    Map<String, Object> payload = [
+        schemaVersion: 1,
+        coverage: snapshot.isEmpty() ? 'Observed empty' : 'Observed',
+        source: "Gradle ${gradle.gradleVersion} passive init script",
+        configurationPhaseDurationNs: configNs,
+        configurationPhaseDuration: configNs != null ? configNs / 1_000_000_000.0d : null,
+        taskExecutionPhaseDurationNs: taskNs,
+        taskExecutionPhaseDuration: taskNs != null ? taskNs / 1_000_000_000.0d : null,
+        entries: snapshot,
+        limitations: [
+            'Resolution durations are measured passively via ResolvableDependencies.beforeResolve/afterResolve with System.nanoTime().',
+            'Configuration-time resolution is nested inside projectsLoaded..projectsEvaluated; execution-time resolution is nested inside task execution.',
+            'Unused configurations are never realized or resolved by this script.'
+        ]
+    ]
+
+    File outFile = new File(outputPath)
+    outFile.parentFile?.mkdirs()
+    File tmpFile = new File(outFile.parentFile, "${outFile.name}.tmp")
+    tmpFile.text = JsonOutput.prettyPrint(JsonOutput.toJson(payload)) + "\n"
+    Files.move(tmpFile.toPath(), outFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    return null
+}
+
+gradle.projectsLoaded {
+    projectsStartNs.set(System.nanoTime())
+}
+
+gradle.beforeProject { project ->
+    // Lazy configureEach ensures unused configurations are never realized or resolved.
+    project.configurations.configureEach { config ->
+        String configPath = (project.path == ':' ? '' : project.path) + ':' + config.name
+        config.incoming.beforeResolve {
+            String phase = projectsEvaluated.get() ? 'execution' : 'configuration'
+            resolvePhase.put(configPath, phase)
+            resolveStartNs.put(configPath, System.nanoTime())
+            println "RES_PROFILE_BEFORE path=${configPath} phase=${phase}"
+        }
+        config.incoming.afterResolve { deps ->
+            long endNs = System.nanoTime()
+            Long startNs = resolveStartNs.remove(configPath)
+            String phase = resolvePhase.remove(configPath) ?: (projectsEvaluated.get() ? 'execution' : 'configuration')
+            long durationNs = startNs != null ? Math.max(0L, endNs - startNs) : 0L
+            int edgeCount = deps.resolutionResult.allDependencies.size()
+            entries.add([
+                configurationPath: configPath,
+                modulePath: project.path,
+                configurationName: config.name,
+                phase: phase,
+                durationNs: durationNs,
+                duration: durationNs / 1_000_000_000.0d,
+                edgeCount: edgeCount
+            ])
+            println "RES_PROFILE_AFTER path=${configPath} phase=${phase} durationNs=${durationNs} edges=${edgeCount}"
+        }
+    }
+}
+
+gradle.projectsEvaluated {
+    projectsEndNs.set(System.nanoTime())
+    projectsEvaluated.set(true)
+    writeReport.call()
+}
+
+gradle.taskGraph.beforeTask { task ->
+    long now = System.nanoTime()
+    firstTaskStartNs.compareAndSet(-1L, now)
+}
+
+gradle.taskGraph.afterTask { task, state ->
+    long now = System.nanoTime()
+    lastTaskEndNs.updateAndGet { prev -> Math.max(prev, now) }
+    writeReport.call()
+}

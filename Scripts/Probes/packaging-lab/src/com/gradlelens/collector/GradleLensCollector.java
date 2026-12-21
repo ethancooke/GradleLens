@@ -26,6 +26,10 @@ import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.gradle.api.GradleScriptException;
+import org.gradle.api.artifacts.result.ComponentSelectionReason;
+import org.gradle.api.artifacts.result.DependencyResult;
+import org.gradle.api.artifacts.result.ResolvedComponentResult;
+import org.gradle.api.artifacts.result.ResolvedDependencyResult;
 import org.gradle.api.flow.BuildWorkResult;
 import org.gradle.api.provider.ListProperty;
 import org.gradle.api.provider.Property;
@@ -55,6 +59,7 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
         ListProperty<String> getFlags();
         Property<Boolean> getBuildCacheEnabled();
         Property<Boolean> getConfigurationCacheActive();
+        Property<Boolean> getDependencyCaptureEnabled();
     }
 
     private static final Pattern CHANGED_INPUT = Pattern.compile(
@@ -76,9 +81,12 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
     private static final Pattern COMMIT_HEX = Pattern.compile("[a-f0-9]{40,64}");
     private static final Pattern PROP_KEY = Pattern.compile("[A-Za-z_][A-Za-z0-9_.-]{0,79}");
     private static final String PROJECTS_HEADER = "# GradleLens included projects v1";
-    private static final String COLLECTOR_VERSION = "0.4.0";
+    private static final String COLLECTOR_VERSION = "0.5.0";
     private static final int MAX_TEST_ROWS = 20_000;
     private static final int MAX_TEST_FIELD_LEN = 4_096;
+    private static final int MAX_DEP_CONFIGS = 256;
+    private static final int MAX_DEP_EDGES = 20_000;
+    private static final int MAX_DEP_FIELD_LEN = 1_024;
 
     // Configuration cache replays parameters. Identity and timestamps must be runtime observations.
     private final String id = UUID.randomUUID().toString();
@@ -86,12 +94,91 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
     private final ConcurrentLinkedQueue<Map<String, Object>> testRows = new ConcurrentLinkedQueue<>();
     private final ConcurrentHashMap<String, AtomicInteger> testAttempts = new ConcurrentHashMap<>();
     private final AtomicInteger testRowCount = new AtomicInteger(0);
+    private final ConcurrentLinkedQueue<Map<String, Object>> dependencyGraphs = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger dependencyConfigCount = new AtomicInteger(0);
+    private final AtomicInteger dependencyEdgeCount = new AtomicInteger(0);
     private volatile String outcome = "unknown";
     private volatile String failure = null;
     private volatile boolean scriptFailed = false;
     private volatile boolean incomplete = false;
     private volatile boolean testTaskExecuted = false;
     private volatile boolean testsPartial = false;
+    private volatile boolean configurationComplete = false;
+    private volatile boolean dependenciesPartial = false;
+
+    void markConfigurationComplete() {
+        configurationComplete = true;
+    }
+
+    void markDependenciesPartial() {
+        dependenciesPartial = true;
+    }
+
+    void recordDependencyGraph(String configurationPath, Set<? extends DependencyResult> allDependencies) {
+        if (configurationPath == null || configurationPath.isEmpty() || configurationPath.length() > MAX_DEP_FIELD_LEN) {
+            dependenciesPartial = true;
+            return;
+        }
+        int configCount = dependencyConfigCount.incrementAndGet();
+        if (configCount > MAX_DEP_CONFIGS) {
+            dependenciesPartial = true;
+            return;
+        }
+        String phase = configurationComplete ? "execution" : "configuration";
+        List<Map<String, Object>> edges = new ArrayList<>();
+        if (allDependencies != null) {
+            for (DependencyResult edge : allDependencies) {
+                if (edge == null || edge.getFrom() == null) {
+                    dependenciesPartial = true;
+                    continue;
+                }
+                String from = GradleLensDependencyObserver.componentId(edge.getFrom().getId());
+                String requested = GradleLensDependencyObserver.selectorId(edge.getRequested());
+                if (from == null || from.isEmpty() || from.length() > MAX_DEP_FIELD_LEN
+                        || requested == null || requested.isEmpty() || requested.length() > MAX_DEP_FIELD_LEN) {
+                    dependenciesPartial = true;
+                    continue;
+                }
+                String selected = null;
+                boolean conflict = false;
+                boolean unresolved = true;
+                List<String> reasons = List.of();
+                if (edge instanceof ResolvedDependencyResult resolved) {
+                    ResolvedComponentResult component = resolved.getSelected();
+                    if (component != null) {
+                        selected = GradleLensDependencyObserver.componentId(component.getId());
+                        if (selected != null && selected.length() > MAX_DEP_FIELD_LEN) {
+                            selected = null;
+                            dependenciesPartial = true;
+                        }
+                        if (selected != null) {
+                            ComponentSelectionReason selectionReason = component.getSelectionReason();
+                            conflict = selectionReason != null && selectionReason.isConflictResolution();
+                            reasons = GradleLensDependencyObserver.allowlistedReasons(selectionReason);
+                            unresolved = false;
+                        }
+                    }
+                }
+                if (dependencyEdgeCount.incrementAndGet() > MAX_DEP_EDGES) {
+                    dependenciesPartial = true;
+                    break;
+                }
+                Map<String, Object> edgeRow = new LinkedHashMap<>();
+                edgeRow.put("from", from);
+                edgeRow.put("requested", requested);
+                edgeRow.put("selected", selected);
+                edgeRow.put("conflict", conflict);
+                edgeRow.put("unresolved", unresolved);
+                edgeRow.put("selectionReasons", reasons);
+                edges.add(edgeRow);
+            }
+        }
+        Map<String, Object> graph = new LinkedHashMap<>();
+        graph.put("configuration", configurationPath);
+        graph.put("phase", phase);
+        graph.put("edges", edges);
+        dependencyGraphs.add(graph);
+    }
 
     void markTestTaskExecuted() {
         testTaskExecuted = true;
@@ -531,6 +618,15 @@ public abstract class GradleLensCollector implements BuildService<GradleLensColl
             payload.put("tests", testsPayload);
             if (testsPartial) {
                 payload.put("testsPartial", true);
+            }
+            boolean depCaptureEnabled = Boolean.TRUE.equals(p.getDependencyCaptureEnabled().getOrElse(false));
+            payload.put("dependencyCaptureEnabled", depCaptureEnabled);
+            List<Map<String, Object>> depGraphsPayload = (depCaptureEnabled && !dependencyGraphs.isEmpty())
+                    ? new ArrayList<>(dependencyGraphs)
+                    : null;
+            payload.put("dependencyGraphs", depGraphsPayload);
+            if (dependenciesPartial) {
+                payload.put("dependenciesPartial", true);
             }
             if (session != null && client != null) {
                 payload.put("session", client);

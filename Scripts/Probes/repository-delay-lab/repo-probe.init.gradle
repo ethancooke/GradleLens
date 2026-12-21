@@ -1,0 +1,164 @@
+import org.gradle.api.Plugin
+import org.gradle.api.artifacts.ResolvableDependencies
+import org.gradle.api.artifacts.repositories.ArtifactRepository
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+import org.gradle.api.artifacts.result.ResolutionResult
+import org.gradle.api.invocation.Gradle
+import org.gradle.api.provider.Property
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
+import org.gradle.build.event.BuildEventsListenerRegistry
+import org.gradle.tooling.events.FinishEvent
+import org.gradle.tooling.events.OperationCompletionListener
+import org.gradle.tooling.events.task.TaskFinishEvent
+import javax.inject.Inject
+
+// Lab-only probe using strictly public Gradle APIs to verify what repository metadata
+// is visible without reading credentials, query strings, or invoking internal APIs.
+abstract class RepoDelayProbeService implements BuildService<RepoDelayProbeService.Params>, OperationCompletionListener {
+    interface Params extends BuildServiceParameters {
+        Property<String> getScenario()
+    }
+
+    @Override
+    void onFinish(FinishEvent event) {
+        if (!(event instanceof TaskFinishEvent)) return
+        def taskEvent = (TaskFinishEvent) event
+        println("REPO_PROBE_TASK scenario=${parameters.scenario.get()}|task=${taskEvent.descriptor.taskPath}|durationMs=${taskEvent.result.endTime - taskEvent.result.startTime}")
+    }
+}
+
+abstract class RepoDelayProbePlugin implements Plugin<Gradle> {
+    private final BuildEventsListenerRegistry registry
+
+    private static final Set<String> PUBLIC_HOSTS = [
+        "repo.maven.apache.org",
+        "repo1.maven.org",
+        "dl.google.com",
+        "plugins.gradle.org",
+        "jcenter.bintray.com",
+        "jitpack.io",
+        "s01.oss.sonatype.org",
+        "oss.sonatype.org",
+        "central.sonatype.com"
+    ] as Set<String>
+
+    @Inject
+    RepoDelayProbePlugin(BuildEventsListenerRegistry registry) {
+        this.registry = registry
+    }
+
+    private static List<String> networkRelatedMethods(Class<?> type) {
+        def pattern = ~/(?i)(http|request|response|transfer|byte|size|download|upload|duration|status|latency|retry|timeout|repo|uri|url|credential|auth|header|artifact|resolved|unresolved|failure)/
+        return type.getMethods()
+            .findAll { it.name =~ pattern }
+            .collect { "${type.simpleName}.${it.name}(${it.parameterTypes.collect { p -> p.simpleName }.join(',')}) -> ${it.returnType.simpleName}" }
+            .sort()
+            .unique()
+    }
+
+    // Never emit credentials, query strings, fragments, file paths, or non-allowlisted hosts.
+    private static Map<String, Object> classifyUri(URI uri) {
+        if (uri == null) {
+            return [scheme: "none", hostLabel: "none", isPrivate: true, redactedCredentials: false, redactedQuery: false]
+        }
+        String scheme = (uri.scheme ?: "none").toLowerCase(Locale.ROOT)
+        boolean hasCredentials = uri.rawUserInfo != null && !uri.rawUserInfo.isEmpty()
+        boolean hasQuery = uri.rawQuery != null && !uri.rawQuery.isEmpty()
+        if (scheme == "file") {
+            return [scheme: scheme, hostLabel: "local-file", isPrivate: true, redactedCredentials: hasCredentials, redactedQuery: hasQuery]
+        }
+        String host = (uri.host ?: "").toLowerCase(Locale.ROOT)
+        if (host.endsWith(".")) {
+            host = host.substring(0, host.length() - 1)
+        }
+        if (PUBLIC_HOSTS.contains(host)) {
+            return [scheme: scheme, hostLabel: host, isPrivate: false, redactedCredentials: hasCredentials, redactedQuery: hasQuery]
+        }
+        return [scheme: scheme, hostLabel: "private-repository", isPrivate: true, redactedCredentials: hasCredentials, redactedQuery: hasQuery]
+    }
+
+    private static void emitRepository(String scope, String scenario, ArtifactRepository repo) {
+        String safeName = (repo.name ?: "unnamed").replaceAll(/[^A-Za-z0-9_.-]/, "_")
+        String repoType = repo.class.simpleName
+        if (repo instanceof MavenArtifactRepository) {
+            MavenArtifactRepository maven = (MavenArtifactRepository) repo
+            def info = RepoDelayProbePlugin.classifyUri(maven.url)
+            println("REPO_PROBE_REPO scenario=${scenario}|scope=${scope}|name=${safeName}|type=${repoType}"
+                + "|scheme=${info.scheme}|hostLabel=${info.hostLabel}|isPrivate=${info.isPrivate}"
+                + "|redactedCredentials=${info.redactedCredentials}|redactedQuery=${info.redactedQuery}")
+        } else {
+            println("REPO_PROBE_REPO scenario=${scenario}|scope=${scope}|name=${safeName}|type=${repoType}"
+                + "|scheme=non-maven|hostLabel=unspecified|isPrivate=true|redactedCredentials=false|redactedQuery=false")
+        }
+    }
+
+    @Override
+    void apply(Gradle gradle) {
+        def scenario = gradle.startParameter.projectProperties.getOrDefault('probeScenario', 'unknown')
+
+        def registryMethods = BuildEventsListenerRegistry.class.getMethods()
+            .collect { "${it.name}(${it.parameterTypes.collect { p -> p.simpleName }.join(',')})" }
+            .sort()
+            .unique()
+        println("REPO_PROBE_REGISTRY methods=${registryMethods.join(',')}")
+
+        [ArtifactRepository.class, MavenArtifactRepository.class, ResolvableDependencies.class, ResolutionResult.class].each { Class<?> type ->
+            def methods = RepoDelayProbePlugin.networkRelatedMethods(type)
+            println("REPO_PROBE_PUBLIC_API type=${type.simpleName}|methods=${methods.join(';')}")
+        }
+
+        // Read-only Class.forName check: internal APIs are NOT instantiated or registered.
+        def internalClasses = [
+            "org.gradle.internal.operations.BuildOperationListener",
+            "org.gradle.internal.resource.ExternalResourceReadBuildOperationType",
+            "org.gradle.internal.resource.ExternalResourceReadMetadataBuildOperationType",
+            "org.gradle.internal.resource.ExternalResourceWriteBuildOperationType",
+            "org.gradle.internal.resource.ExternalResourceListBuildOperationType",
+            "org.gradle.internal.resource.operations.ExternalResourceReadBuildOperationType",
+            "org.gradle.internal.resource.operations.ExternalResourceReadMetadataBuildOperationType"
+        ]
+        internalClasses.each { fqn ->
+            boolean exists = false
+            String pkg = "absent"
+            try {
+                def cls = Class.forName(fqn)
+                exists = true
+                pkg = cls.package?.name ?: "none"
+            } catch (Throwable ignored) {}
+            println("REPO_PROBE_INTERNAL name=${fqn}|exists=${exists}|package=${pkg}|isInternal=${pkg.contains('.internal.')}")
+        }
+
+        gradle.settingsEvaluated { settings ->
+            settings.dependencyResolutionManagement.repositories.all { repo ->
+                RepoDelayProbePlugin.emitRepository("settings", scenario, repo)
+            }
+        }
+
+        gradle.allprojects { project ->
+            project.repositories.all { repo ->
+                RepoDelayProbePlugin.emitRepository("project:${project.path}", scenario, repo)
+            }
+            project.configurations.configureEach { config ->
+                config.incoming.afterResolve { ResolvableDependencies resolved ->
+                    def result = resolved.resolutionResult
+                    def componentCount = result.allComponents.size()
+                    def depCount = result.allDependencies.size()
+                    def unresolvedCount = result.allDependencies.count {
+                        it instanceof org.gradle.api.artifacts.result.UnresolvedDependencyResult
+                    }
+                    def configPath = (project.path == ":") ? ":${config.name}" : "${project.path}:${config.name}"
+                    println("REPO_PROBE_RESOLVE scenario=${scenario}|configuration=${configPath}"
+                        + "|components=${componentCount}|dependencies=${depCount}|unresolved=${unresolvedCount}")
+                }
+            }
+        }
+
+        def service = gradle.sharedServices.registerIfAbsent("repoDelayProbe", RepoDelayProbeService) {
+            it.parameters.scenario.set(scenario)
+        }
+        registry.onTaskCompletion(service)
+    }
+}
+
+apply plugin: RepoDelayProbePlugin

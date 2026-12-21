@@ -29,7 +29,33 @@ struct EventParser {
         let tasks: [Row]
         let tests: [TestRow]?
         let testsPartial: Bool?
+        let dependencyCaptureEnabled: Bool?
+        let dependencyGraphs: [DependencyGraphRow]?
+        let dependenciesPartial: Bool?
     }
+    private struct DependencyGraphRow: Decodable {
+        let configuration: String
+        let phase: String?
+        let edges: [DependencyEdgeRow]
+    }
+    private struct DependencyEdgeRow: Decodable {
+        let from: String
+        let requested: String
+        let selected: String?
+        let conflict: Bool?
+        let unresolved: Bool?
+        let selectionReasons: [String]?
+    }
+    private static let maxDependencyGraphs = 256
+    private static let maxDependencyEdges = 20_000
+    private static let maxDependencyFieldLength = 1_024
+    private static let allowedSelectionReasons: Set<String> = [
+        "Conflict resolution",
+        "Forced",
+        "Selected by rule",
+        "Constraint",
+        "Requested",
+    ]
     private struct TestRow: Decodable {
         let task: String
         let suite: String?
@@ -130,6 +156,24 @@ struct EventParser {
                           && $0.startMs <= $0.endMs && $0.failures >= 0
                   }) else {
                 throw GradleLensError.io("Invalid test execution records in capture report.")
+            }
+        }
+        if let graphRows = event.dependencyGraphs {
+            let totalEdges = graphRows.reduce(0) { $0 + $1.edges.count }
+            guard graphRows.count <= Self.maxDependencyGraphs,
+                  totalEdges <= Self.maxDependencyEdges,
+                  graphRows.allSatisfy({ graph in
+                      !graph.configuration.isEmpty
+                          && graph.configuration.count <= Self.maxDependencyFieldLength
+                          && graph.edges.allSatisfy { edge in
+                              !edge.from.isEmpty
+                                  && edge.from.count <= Self.maxDependencyFieldLength
+                                  && !edge.requested.isEmpty
+                                  && edge.requested.count <= Self.maxDependencyFieldLength
+                                  && (edge.selected?.count ?? 0) <= Self.maxDependencyFieldLength
+                          }
+                  }) else {
+                throw GradleLensError.io("Invalid dependency graph records in capture report.")
             }
         }
         let tasks = event.tasks.map { row in
@@ -239,11 +283,48 @@ struct EventParser {
         } else {
             testsCoverage = .missing
         }
+        let dependencyGraphs: [ResolvedConfigurationGraph]? = event.dependencyGraphs?.map { row in
+            let phase: ResolutionPhase
+            switch row.phase?.lowercased() {
+            case "configuration": phase = .configuration
+            case "execution": phase = .execution
+            default: phase = .unknown
+            }
+            let edges = row.edges.map { edge in
+                let reasons = (edge.selectionReasons ?? []).filter { Self.allowedSelectionReasons.contains($0) }
+                let unresolved = (edge.unresolved ?? false) || edge.selected == nil
+                return DependencyEdge(
+                    from: edge.from,
+                    requested: edge.requested,
+                    selected: edge.selected,
+                    conflict: edge.conflict ?? false,
+                    unresolved: unresolved,
+                    selectionReasons: reasons
+                )
+            }
+            return ResolvedConfigurationGraph(
+                configurationPath: row.configuration,
+                edges: edges,
+                phase: phase
+            )
+        }
+        let dependenciesCoverage: EvidenceState
+        if event.dependenciesPartial == true || event.partial {
+            dependenciesCoverage = .partial
+        } else if let dependencyGraphs {
+            let totalEdges = dependencyGraphs.reduce(0) { $0 + $1.edges.count }
+            dependenciesCoverage = totalEdges == 0 ? .empty : .observed
+        } else if event.dependencyCaptureEnabled == false {
+            dependenciesCoverage = .disabled
+        } else {
+            dependenciesCoverage = .missing
+        }
         context.coverage = EvidenceCoverage(
             clientTiming: clientCoverage,
             tasks: taskCoverage,
             trace: traceCoverage,
-            tests: testsCoverage
+            tests: testsCoverage,
+            dependencies: dependenciesCoverage
         )
         let record = BuildRecord(
             id: event.id, projectID: project, startedAt: Date(timeIntervalSince1970: Double(start) / 1000),
@@ -259,7 +340,8 @@ struct EventParser {
             configuration: [], dependencyResolution: [], artifactTransforms: [], projectTotals: [],
             tasks: tasks, declaredOutcome: outcome,
             trace: trace,
-            testExecutions: testExecutions
+            testExecutions: testExecutions,
+            dependencyGraphs: dependencyGraphs
         )
         return BuildDetail(record: record, report: report)
     }

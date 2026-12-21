@@ -97,7 +97,7 @@ assert "PRIVATE_ASSERTION_SENTINEL" not in raw, f"{name}: leaked assertion senti
 assert "PRIVATE_OUTPUT_SENTINEL" not in raw, f"{name}: leaked output sentinel"
 data = json.loads(raw)
 assert data["schemaVersion"] == 2
-assert data["collectorVersion"] == "0.4.0"
+assert data["collectorVersion"] == "0.5.0"
 cc_line = next((l for l in log_path.read_text().splitlines() if "Configuration cache entry" in l or "Reusing configuration cache" in l), "")
 test_task = next((t for t in data["tasks"] if t["path"] == ":test"), None)
 tests = data.get("tests")
